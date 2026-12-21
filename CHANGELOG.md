@@ -2,6 +2,9 @@
 
 ## 0.1.1
 
+- A stalled stderr reader no longer blocks timeout handling or cancellation. The bounded writer may drop diagnostics under backpressure.
+- Cleanup validates both record directories before deleting files. New projects ignore local records in Git by default.
+
 - Ctrl-C and SIGTERM stop the active harness group. The runner streams stderr and handles descendants that keep output pipes open after the harness exits.
 - Replay reports the saved confirmation state. Use `rf clean --all` to include records for retired properties.
 

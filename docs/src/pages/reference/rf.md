@@ -16,7 +16,7 @@ Without a command, `rf` runs unit and smoke tests, saved cases, then fresh campa
 
 | Command | Behavior |
 | --- | --- |
-| `rf init` | Create rf.json, BUILD.bazel, example properties and wrappers in the current directory. Existing starter files are protected. |
+| `rf init` | Create rf.json, BUILD.bazel, example properties and wrappers in the current directory. Existing starter files are protected. The command adds `/.rf/` to the local `.gitignore` and preserves existing rules. |
 | `rf generate` | Validate the manifest and refresh src/rf_generated.rt. Rebuild with Bazel after generation. |
 | `rf test` | Run plain unit tests and smoke cases once. |
 | `rf fuzz` | Replay saved scalar failures and generate integer tuples. |

@@ -499,3 +499,102 @@ fn stderr_is_forwarded_before_exit() {
     }
     assert!(child.wait().unwrap().success());
 }
+
+fn stalled_reader(interrupt: bool) {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::{process::Stdio, thread::sleep, time::Duration};
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        "head -c 524288 /dev/zero >&2 & touch ready; sleep .65; touch late; wait; exit 50",
+    );
+    let mut rf = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .current_dir(p)
+        .args([
+            "test",
+            "--match",
+            "average",
+            "--timeout-ms",
+            if interrupt { "5000" } else { "200" },
+        ])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if p.join("ready").exists() {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(p.join("ready").exists());
+    sleep(Duration::from_millis(80));
+    if interrupt {
+        kill_process(Pid::from_child(&rf), Signal::INT).unwrap();
+    }
+    // Keep the pipe unread until after the harness would have made its side effect.
+    sleep(Duration::from_millis(800));
+    let finished = rf.try_wait().unwrap().is_some();
+    let result = rf.wait_with_output().unwrap();
+    assert!(finished, "rf was waiting for stderr");
+    assert!(!p.join("late").exists());
+    assert_eq!(result.status.code(), Some(if interrupt { 130 } else { 1 }));
+}
+#[test]
+fn stalled_stderr_timeout() {
+    stalled_reader(false)
+}
+#[test]
+fn stalled_stderr_interrupt() {
+    stalled_reader(true)
+}
+
+#[test]
+fn cleanup_preflights_both_directories() {
+    for args in [vec!["clean"], vec!["clean", "--all"]] {
+        let d = setup("buggy");
+        let p = d.path();
+        run(p, &["fuzz", "--shrink-limit", "0"], 1);
+        let file = record(p, "average");
+        let original = fs::read(&file).unwrap();
+        std::os::unix::fs::symlink(p, p.join(".rf/diagnostics")).unwrap();
+        run(p, &args, 2);
+        assert_eq!(fs::read(file).unwrap(), original);
+    }
+}
+
+#[test]
+fn starter_excludes_records_from_git() {
+    for existing in ["", "*.bak\n# custom rule", "/.rf/\n"] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .current_dir(p)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            String::from_utf8(result.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        if !existing.is_empty() {
+            fs::write(p.join(".gitignore"), existing).unwrap()
+        }
+        run(p, &["init"], 0);
+        for kind in ["failures", "diagnostics"] {
+            let dir = p.join(".rf").join(kind);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("average.json"), "{}").unwrap();
+        }
+        git(&["add", "."]);
+        let staged = git(&["ls-files"]);
+        assert!(
+            staged.contains("rf.json") && !staged.contains(".rf/"),
+            "{staged}"
+        );
+        let rules = fs::read_to_string(p.join(".gitignore")).unwrap();
+        assert!(rules.starts_with(existing));
+        assert_eq!(rules.lines().filter(|l| *l == "/.rf/").count(), 1);
+    }
+}

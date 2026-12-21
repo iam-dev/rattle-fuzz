@@ -35,6 +35,7 @@ fn path(kind: &str, p: &Property) -> PathBuf {
 pub(crate) fn clean(project: &Project, opt: &Options, all: bool) -> Result<()> {
     let root = Path::new(".rf");
     ensure!(!root.is_symlink(), "refusing to clean a symlinked .rf");
+    let mut targets = Vec::new();
     for kind in ["failures", "diagnostics"] {
         let dir = root.join(kind);
         ensure!(
@@ -58,9 +59,13 @@ pub(crate) fn clean(project: &Project, opt: &Options, all: bool) -> Result<()> {
             {
                 continue;
             }
-            fs::remove_file(&file)?;
-            println!("Removed {}", file.display());
+            targets.push(file);
         }
+    }
+    // Complete validation and enumeration before deleting the first record.
+    for file in targets {
+        fs::remove_file(&file)?;
+        println!("Removed {}", file.display());
     }
     Ok(())
 }
@@ -121,9 +126,10 @@ impl Test<'_> {
             "invalid failure record"
         );
         if record.binary_sha256 != self.digest {
-            eprintln!(
+            report!(
                 "warning: binary changed from {} to {}",
-                record.binary_sha256, self.digest
+                record.binary_sha256,
+                self.digest
             )
         }
         let result = self.launch_with_seed(Some(&record.input), record.seed)?;
@@ -161,7 +167,7 @@ impl Test<'_> {
             attempts: 0,
         };
         self.save(&r)?;
-        eprintln!(
+        report!(
             "{}: {outcome:?} {x:?}, saved to {}",
             self.name,
             self.path().display()
@@ -201,9 +207,11 @@ impl Test<'_> {
         }
         r.input = best;
         self.save(&r)?;
-        eprintln!(
+        report!(
             "{} reduced to {:?} in {} attempts",
-            self.name, r.input, r.attempts
+            self.name,
+            r.input,
+            r.attempts
         );
         Ok(false)
     }

@@ -44,7 +44,7 @@ fn invoke(
         command.arg("rf1").args(xs.iter().map(u64::to_string));
     }
     if opt.verbose {
-        eprintln!("{command:?}")
+        report!("{command:?}")
     }
     let (status, data) = capture::run(
         &mut command,
@@ -55,7 +55,7 @@ fn invoke(
         && !data.is_empty()
         && (opt.verbose || status.and_then(|s| s.code()) != Some(50))
     {
-        eprintln!("{}", String::from_utf8_lossy(&data));
+        report!("{}", String::from_utf8_lossy(&data));
     }
     let Some(status) = status else {
         return Ok(Outcome::Timeout);
@@ -109,7 +109,7 @@ impl Test<'_> {
             }
             if let Some(xs) = input {
                 if let Err(save_error) = self.diagnostic(xs, seed, &error) {
-                    eprintln!("unable to save diagnostic: {save_error:#}");
+                    report!("unable to save diagnostic: {save_error:#}");
                 }
                 error.context(format!("{} seed {} input {xs:?}", self.name, seed))
             } else {

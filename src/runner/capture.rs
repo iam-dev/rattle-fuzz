@@ -4,7 +4,6 @@ use rustix::{
     process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use std::{
-    io::Write,
     os::{fd::OwnedFd, unix::process::CommandExt},
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -96,7 +95,7 @@ fn collect(
             ensure!(n <= remaining, "harness output exceeds 1 MiB");
             remaining -= n;
             if *is_stderr {
-                std::io::stderr().write_all(&buf[..n])?
+                crate::diagnostics::forward(&buf[..n])
             } else {
                 out.extend_from_slice(&buf[..n]);
             }

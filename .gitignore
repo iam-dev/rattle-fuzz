@@ -1,4 +1,5 @@
 /target
+/.rf/
 
 /docs/node_modules/
 /docs/dist/

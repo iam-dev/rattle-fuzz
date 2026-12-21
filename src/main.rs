@@ -1,3 +1,10 @@
+mod diagnostics;
+
+macro_rules! report {
+    ($($arg:tt)*) => {
+        crate::diagnostics::forward(format!("{}\n", format_args!($($arg)*)).as_bytes())
+    };
+}
 mod cases;
 mod project;
 mod runner;
@@ -99,12 +106,14 @@ fn main() -> ExitCode {
     if signal != 0 {
         return ExitCode::from(128 + signal as u8);
     }
-    match result {
+    let code = match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("rf: {e:#}");
+            report!("rf: {e:#}");
             ExitCode::from(2)
         }
-    }
+    };
+    diagnostics::finish();
+    code
 }

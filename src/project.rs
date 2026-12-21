@@ -188,6 +188,33 @@ impl Project {
         Ok(())
     }
 }
+fn ignore_records() -> Result<()> {
+    let path = std::path::Path::new(".gitignore");
+    ensure!(
+        !path.is_symlink(),
+        "refusing to update a symlinked .gitignore"
+    );
+    if path.try_exists()? {
+        ensure!(path.is_file(), ".gitignore must be a regular file");
+        let rules = fs::read(path)?;
+        if rules
+            .split(|&c| c == b'\n')
+            .rfind(|line| !line.is_empty())
+            .is_some_and(|line| line == b"/.rf/" || line == b"/.rf/\r")
+        {
+            return Ok(());
+        }
+        let mut file = fs::OpenOptions::new().append(true).open(path)?;
+        if !rules.is_empty() && !rules.ends_with(b"\n") {
+            file.write_all(b"\n")?
+        }
+        file.write_all(b"/.rf/\n")?;
+    } else {
+        fs::File::create_new(path)?.write_all(b"/.rf/\n")?;
+    }
+    Ok(())
+}
+
 pub fn init() -> Result<()> {
     let files = [
         ("rf.json", include_str!("../templates/rf.json")),
@@ -204,6 +231,7 @@ pub fn init() -> Result<()> {
             "{path} already exists"
         )
     }
+    ignore_records()?;
     fs::create_dir_all("src")?;
     for (name, data) in files {
         fs::File::create_new(name)?.write_all(data.as_bytes())?
