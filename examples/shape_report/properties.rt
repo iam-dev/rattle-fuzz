@@ -1,0 +1,9 @@
+use super::{Shape, Triangle};
+
+pub fn positive_area(k: u8) -> Option<bool> {
+    let side = (1u64 << k) as f64;
+    let area = Triangle(side, side, 1.0).area();
+    if area == 0.0 { return Some(false); }
+    if area > 0.0 { return Some(true); }
+    None
+}

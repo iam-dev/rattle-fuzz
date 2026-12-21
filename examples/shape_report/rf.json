@@ -1,0 +1,1 @@
+{"crate_name":"demo","harness":"demo_test_harness","list":"test-list","properties":[{"name":"positive_area","args":[{"type":"u8","max":60}],"smoke":[1]}]}
