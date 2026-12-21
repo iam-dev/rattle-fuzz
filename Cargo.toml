@@ -18,4 +18,5 @@ sha2 = "0.10"
 rand = "0.9"
 rand_chacha = "0.9"
 rustix = {version="1",features=["event","process"]}
+signal-hook = "0.3"
 tempfile = "3"

@@ -84,6 +84,6 @@ Records include both inputs, protocol, qualified name, seed, schema and executab
 
 ### Diagnostics and cleanup
 
-Protocol errors include the input, property and seed. Inspect `.rf/diagnostics/NAME.json` for the latest error. Both failures and diagnostics are private. Passing replays retain the saved case. Run `rf clean` to delete both kinds of records for all configured properties, or narrow it with `--match`.
+Protocol errors include the input, property and seed. Inspect `.rf/diagnostics/NAME.json` for the latest error. Both failures and diagnostics are private. Replay displays the saved confirmation state. Passing replays retain the saved case. Run `rf clean` to delete both kinds of records for all configured properties, or narrow it with `--match`. Use `rf clean --all` to remove every regular JSON file in the two record directories, including records for retired properties.
 
-Each harness process group has a timeout and a combined 1 MiB stdout and stderr limit. Failed smoke tests show captured stdout. From 0.1.1, the seed and property name jointly determine each random stream. See the [changelog](CHANGELOG.md) for compatibility details.
+Each harness process group has a timeout and a combined 1 MiB stdout and stderr limit. The runner forwards stderr live. Failed smoke tests show captured stdout. Interrupting a run with Ctrl-C stops the active process group and exits with code 130. SIGTERM exits with code 143. From 0.1.1, the seed and property name jointly determine each random stream. See the [changelog](CHANGELOG.md) for compatibility details.

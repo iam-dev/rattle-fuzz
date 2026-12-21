@@ -1,43 +1,80 @@
 use anyhow::{Context, Result, ensure};
-use rustix::process::{WaitId, WaitIdOptions, waitid};
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    process::{Pid, Signal, kill_process_group},
+    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use std::{
     io::Write,
     os::{fd::OwnedFd, unix::process::CommandExt},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
 const LIMIT: usize = 1024 * 1024;
 
-// Drain both pipes while the harness runs. Keep the leader unreaped until
-// the pipes close so its process group remains addressable on timeout.
+fn interrupted(signal: &AtomicUsize) -> Result<()> {
+    ensure!(signal.load(Ordering::SeqCst) == 0, "interrupted");
+    Ok(())
+}
+
+// Observe exit without reaping. The group ID cannot be reused until cleanup.
+fn exited(pid: Pid) -> Result<bool> {
+    let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), flags) {
+            Err(rustix::io::Errno::INTR) => continue,
+            result => return Ok(result?.is_some()),
+        }
+    }
+}
+
 fn collect(
     child: &mut Child,
     timeout: Duration,
     out: &mut Vec<u8>,
-    err: &mut Vec<u8>,
+    signal: &AtomicUsize,
 ) -> Result<bool> {
     let start = Instant::now();
+    let pid = Pid::from_child(child);
     let stdout: OwnedFd = child.stdout.take().unwrap().into();
     let stderr: OwnedFd = child.stderr.take().unwrap().into();
-    let mut streams = vec![(stdout, out), (stderr, err)];
+    let mut streams = vec![(stdout, false), (stderr, true)];
     let mut remaining = LIMIT;
     let mut buf = [0u8; 8192];
-    while !streams.is_empty() {
-        let Some(left) = timeout.checked_sub(start.elapsed()) else {
-            return Ok(false);
+    let mut finished = false;
+    loop {
+        interrupted(signal)?;
+        // A descendant can keep either pipe open after a successful exit.
+        // Stop the group, then drain only bytes already waiting in the pipes.
+        if !finished && exited(pid)? {
+            finished = true;
+            stop_group(pid)?;
+        }
+        let wait = if finished {
+            if streams.is_empty() {
+                return Ok(true);
+            }
+            Duration::ZERO
+        } else {
+            let Some(left) = timeout.checked_sub(start.elapsed()) else {
+                return Ok(false);
+            };
+            // Bound signal and exit detection latency even without pipe activity.
+            let interval = if streams.is_empty() {
+                Duration::from_micros(100)
+            } else {
+                Duration::from_millis(10)
+            };
+            left.min(interval)
         };
         let mut fds: Vec<_> = streams
             .iter()
             .map(|(fd, _)| PollFd::new(fd, PollFlags::IN))
             .collect();
-        match poll(&mut fds, Some(&left.try_into()?)) {
-            Ok(0) => return Ok(false),
-            Err(rustix::io::Errno::INTR) => continue,
+        match poll(&mut fds, Some(&wait.try_into()?)) {
+            Ok(0) if finished => return Ok(true),
+            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             result => {
                 result?;
             }
@@ -47,8 +84,8 @@ fn collect(
             if !ready[i] {
                 continue;
             }
-            let (fd, data) = &mut streams[i];
-            let n = match rustix::io::read(&*fd, &mut buf) {
+            let (fd, is_stderr) = &streams[i];
+            let n = match rustix::io::read(fd, &mut buf) {
                 Err(rustix::io::Errno::INTR) => continue,
                 result => result?,
             };
@@ -58,29 +95,28 @@ fn collect(
             }
             ensure!(n <= remaining, "harness output exceeds 1 MiB");
             remaining -= n;
-            data.extend_from_slice(&buf[..n]);
+            if *is_stderr {
+                std::io::stderr().write_all(&buf[..n])?
+            } else {
+                out.extend_from_slice(&buf[..n]);
+            }
         }
     }
-    // Observe exit without reaping, so a group ID cannot be reused before cleanup.
-    let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    loop {
-        match waitid(WaitId::Pid(Pid::from_child(child)), flags) {
-            Ok(Some(_)) => return Ok(true),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(None) => {}
-        }
-        let Some(left) = timeout.checked_sub(start.elapsed()) else {
-            return Ok(false);
-        };
-        std::thread::sleep(left.min(Duration::from_micros(100)));
+}
+
+fn stop_group(pid: Pid) -> Result<()> {
+    match kill_process_group(pid, Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 
 pub(super) fn run(
     command: &mut Command,
     timeout: Duration,
+    signal: &AtomicUsize,
 ) -> Result<(Option<ExitStatus>, Vec<u8>)> {
+    interrupted(signal)?;
     let mut child = command
         .process_group(0)
         .stdout(Stdio::piped())
@@ -88,19 +124,18 @@ pub(super) fn run(
         .spawn()
         .context("launch harness")?;
     let mut out = Vec::new();
-    let mut err = Vec::new();
-    let finished = collect(&mut child, timeout, &mut out, &mut err);
-    // Descendants may still be alive even after the leader closed both pipes.
-    let cleanup = kill_process_group(Pid::from_child(&child), Signal::KILL);
+    let finished = collect(&mut child, timeout, &mut out, signal);
+    // Always reap the leader, including on cancellation and read errors.
+    let cleanup = if matches!(finished, Ok(true)) {
+        Ok(())
+    } else {
+        stop_group(Pid::from_child(&child))
+    };
     if cleanup.is_err() {
         let _ = child.kill();
     }
     let status = child.wait()?;
-    std::io::stderr().write_all(&err)?;
-    if let Err(e) = cleanup {
-        if e != rustix::io::Errno::SRCH {
-            return Err(e.into());
-        }
-    }
+    cleanup?;
+    interrupted(signal)?;
     Ok((finished?.then_some(status), out))
 }

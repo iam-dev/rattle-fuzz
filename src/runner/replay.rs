@@ -32,17 +32,34 @@ struct Record {
 fn path(kind: &str, p: &Property) -> PathBuf {
     Path::new(".rf").join(kind).join(format!("{}.json", p.name))
 }
-pub(crate) fn clean(project: &Project, opt: &Options) -> Result<()> {
-    for p in &project.properties {
-        if opt.filter.as_ref().is_some_and(|s| !p.name.contains(s)) {
+pub(crate) fn clean(project: &Project, opt: &Options, all: bool) -> Result<()> {
+    let root = Path::new(".rf");
+    ensure!(!root.is_symlink(), "refusing to clean a symlinked .rf");
+    for kind in ["failures", "diagnostics"] {
+        let dir = root.join(kind);
+        ensure!(
+            !dir.is_symlink(),
+            "refusing to clean symlinked {}",
+            dir.display()
+        );
+        if !dir.try_exists()? {
             continue;
         }
-        for kind in ["failures", "diagnostics"] {
-            let file = path(kind, p);
-            if file.try_exists()? {
-                fs::remove_file(&file)?;
-                println!("Removed {}", file.display());
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file = entry.path();
+            if !entry.file_type()?.is_file() || file.extension().is_none_or(|e| e != "json") {
+                continue;
             }
+            if !all
+                && !project.properties.iter().any(|p| {
+                    path(kind, p) == file && opt.filter.as_ref().is_none_or(|s| p.name.contains(s))
+                })
+            {
+                continue;
+            }
+            fs::remove_file(&file)?;
+            println!("Removed {}", file.display());
         }
     }
     Ok(())
@@ -110,7 +127,16 @@ impl Test<'_> {
             )
         }
         let result = self.launch_with_seed(Some(&record.input), record.seed)?;
-        println!("{} replay {:?}: {result:?}", self.name, record.input);
+        let state = match record.state {
+            Some(State::Confirmed) => "confirmed",
+            Some(State::Pending) => "pending",
+            Some(State::Unstable) => "unstable",
+            None => "legacy",
+        };
+        println!(
+            "{} replay {:?}: {result:?} (saved state: {state})",
+            self.name, record.input
+        );
         match result {
             Outcome::Pass => Ok(true),
             Outcome::Reject => bail!("saved case now rejected"),

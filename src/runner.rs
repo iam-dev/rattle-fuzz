@@ -46,7 +46,11 @@ fn invoke(
     if opt.verbose {
         eprintln!("{command:?}")
     }
-    let (status, data) = capture::run(&mut command, Duration::from_millis(opt.timeout_ms))?;
+    let (status, data) = capture::run(
+        &mut command,
+        Duration::from_millis(opt.timeout_ms),
+        &opt.signal,
+    )?;
     if input.is_none()
         && !data.is_empty()
         && (opt.verbose || status.and_then(|s| s.code()) != Some(50))
@@ -100,6 +104,9 @@ impl Test<'_> {
     }
     fn launch_with_seed(&self, input: Option<&[u64]>, seed: u64) -> Result<Outcome> {
         invoke(self.opt, self.bin, self.id, &self.property.name, input).map_err(|error| {
+            if self.opt.signal.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                return error;
+            }
             if let Some(xs) = input {
                 if let Err(save_error) = self.diagnostic(xs, seed, &error) {
                     eprintln!("unable to save diagnostic: {save_error:#}");

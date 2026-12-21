@@ -381,3 +381,121 @@ fn review_replay_seed() {
     run(p, &["replay"], 2);
     assert_eq!(read(&p.join(".rf/diagnostics/average.json"))["seed"], 87);
 }
+
+#[test]
+fn interrupts_stop_whole_group() {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    use std::{os::unix::process::CommandExt, thread::sleep, time::Duration};
+    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
+        let d = setup("ok");
+        let p = d.path();
+        script(
+            p,
+            "(sleep .6; touch descendant) & touch ready; sleep .6; touch leader; wait",
+        );
+        let mut rf = Command::new(env!("CARGO_BIN_EXE_rf"))
+            .current_dir(p)
+            .arg("fuzz")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            if p.join("ready").exists() {
+                break;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        assert!(p.join("ready").exists());
+        kill_process_group(Pid::from_child(&rf), signal).unwrap();
+        let status = rf.wait().unwrap();
+        sleep(Duration::from_millis(750));
+        assert!(!p.join("descendant").exists() && !p.join("leader").exists());
+        assert_eq!(status.code(), Some(code));
+        assert!(!record(p, "average").exists() && !p.join(".rf/diagnostics/average.json").exists());
+    }
+}
+#[test]
+fn inherited_pipes_preserve_leader_status() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        "(sleep 1; touch escaped) & echo 'RF1 average pass'; exit 50",
+    );
+    run(
+        p,
+        &[
+            "fuzz",
+            "--match",
+            "average",
+            "-n",
+            "1",
+            "--timeout-ms",
+            "300",
+        ],
+        0,
+    );
+    assert!(!record(p, "average").exists());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(!p.join("escaped").exists());
+}
+#[test]
+fn replay_displays_saved_state() {
+    let d = setup("unstable");
+    let p = d.path();
+    run(p, &["fuzz"], 2);
+    let file = record(p, "average");
+    let mut data = read(&file);
+    for state in ["unstable", "pending", "confirmed"] {
+        data["state"] = json!(state);
+        fs::write(&file, data.to_string()).unwrap();
+        assert!(run(p, &["replay"], 0).contains(state));
+    }
+    data.as_object_mut().unwrap().remove("state");
+    fs::write(&file, data.to_string()).unwrap();
+    assert!(run(p, &["replay"], 0).contains("legacy"));
+}
+#[test]
+fn clean_all_includes_retired_records() {
+    let d = setup("buggy");
+    let p = d.path();
+    run(p, &["fuzz", "--shrink-limit", "0"], 1);
+    let stale = record(p, "retired");
+    fs::rename(record(p, "average"), &stale).unwrap();
+    fs::create_dir_all(p.join(".rf/diagnostics")).unwrap();
+    let diag = p.join(".rf/diagnostics/retired.json");
+    fs::copy(&stale, &diag).unwrap();
+    let other = p.join(".rf/diagnostics/notes.txt");
+    fs::write(&other, "keep").unwrap();
+    run(p, &["clean"], 0);
+    run(p, &["clean", "--all", "--match", "average"], 2);
+    run(p, &["--match", "average", "clean", "--all"], 2);
+    assert!(stale.exists() && diag.exists());
+    run(p, &["clean", "--all"], 0);
+    assert!(!stale.exists() && !diag.exists() && other.exists());
+}
+#[test]
+fn stderr_is_forwarded_before_exit() {
+    use std::process::Stdio;
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        "echo starting >&2; for i in {1..100}; do if test -f ack; then exit 50; fi; sleep .01; done; exit 51",
+    );
+    let log = p.join("log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .args(["test", "--match", "average"])
+        .current_dir(p)
+        .stderr(Stdio::from(fs::File::create(&log).unwrap()))
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if fs::read_to_string(&log).unwrap().contains("starting") {
+            fs::write(p.join("ack"), "").unwrap();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(child.wait().unwrap().success());
+}

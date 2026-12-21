@@ -23,6 +23,7 @@ Without a command, `rf` runs unit and smoke tests, saved cases, then fresh campa
 | `rf invariant` | Replay saved vector failures and generate byte sequences. |
 | `rf replay` | Run saved cases only. An empty failure directory starts no processes. |
 | `rf clean` | Delete saved failures and diagnostics for configured properties. Use `--match` to narrow the selection. |
+| `rf clean --all` | Delete all regular JSON files in both record directories, including records for removed properties. Cannot be combined with `--match`. |
 
 ### Options
 
@@ -59,5 +60,7 @@ rf replay --match division
 | 0 | All selected checks passed or replay found no saved cases |
 | 1 | A test failed, timed out or terminated by signal |
 | 2 | Invalid configuration, discovery or protocol error, exhausted reject budget or inconsistent replay |
+| 130 | Runner interrupted by Ctrl-C (SIGINT) |
+| 143 | Runner stopped by SIGTERM |
 
 See [harness protocol](/reference/protocol) for the child process exit codes.

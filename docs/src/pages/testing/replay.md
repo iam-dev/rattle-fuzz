@@ -61,7 +61,7 @@ A successful replay allows fresh cases on the next campaign. Add important regre
 
 ### Inspect and clean records
 
-New records have a `state` field. A case starts as `pending`, becomes `confirmed` on reproduction and is marked `unstable` if confirmation or final replay disagrees. Older records can lack this field.
+New records have a `state` field. A case starts as `pending`, becomes `confirmed` on reproduction and is marked `unstable` if confirmation or final replay disagrees. Replay prints the saved state alongside the new outcome. It labels older records without a state as `legacy`.
 
 Protocol errors write a separate private file under `.rf/diagnostics/`. Check its input and error before rerunning. Passing replays retain regression inputs. To delete both kinds of records for configured properties whose names contain `average`, run the following command.
 
@@ -70,3 +70,7 @@ rf clean --match average
 ```
 
 Omitting the filter deletes both kinds of records for every property in the manifest.
+
+### Remove retired records
+
+After renaming or deleting properties, use `rf clean --all` to include their records. This deletes every regular file ending in `.json` directly inside `.rf/failures/` and `.rf/diagnostics/`. Archive any records you want to keep first. The command skips subdirectories and symbolic links and cannot be combined with `--match`.

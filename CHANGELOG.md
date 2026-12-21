@@ -2,6 +2,9 @@
 
 ## 0.1.1
 
+- Ctrl-C and SIGTERM stop the active harness group. The runner streams stderr and handles descendants that keep output pipes open after the harness exits.
+- Replay reports the saved confirmation state. Use `rf clean --all` to include records for retired properties.
+
 - Each property gets a deterministic ChaCha8 stream derived from the seed and property name. Generated cases change from 0.1.0. Fixture order and replay of concrete cases stay independent of this change.
 - Protocol errors include the qualified property, input and seed. Private diagnostic records live separately from counterexamples.
 - Child output is capped at 1 MiB across stdout and stderr. Timeout and overflow stop the process group. Failed smoke tests show stdout.

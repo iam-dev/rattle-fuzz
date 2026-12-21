@@ -46,3 +46,5 @@ Smoke mode uses exits 50 and 51 directly. Exit 52 means the harness lacks the ID
 ### Resource limits
 
 The runner drains both output streams while the harness runs. The combined limit is 1 MiB. Exceeding it stops the process group with a runner error. A timeout also stops the group. Failed smoke tests print captured stdout. Use `-v` to see stdout from passing smoke tests.
+
+The runner forwards stderr as it arrives. When the harness exits, the runner stops remaining processes in its group and drains buffered output. A descendant holding a pipe open cannot turn an otherwise successful exit into a timeout. Ctrl-C and SIGTERM cancel the active group without recording a property failure.
