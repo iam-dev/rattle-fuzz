@@ -12,7 +12,9 @@ Forge-inspired property testing for [Anthropic's Rattle](https://github.com/anth
 
 Find concrete failures, reduce them to small counterexamples, and replay them after a fix — before investing in a formal proof.
 
-> **Experimental status:** the CLI has passed [native testing](#native-validation) against a pinned Rattle revision. Passing cases do not establish formal correctness. This is an independent research-stage tool, not an official Anthropic or Foundry project.
+> **Native stress test** — [RattleFuzz v0.1.1](https://github.com/iam-dev/rattle-fuzz/releases/tag/v0.1.1) passed **1,000,000 accepted cases with zero failures** across three starter properties. [See the results and reproduce the run](#million-case-stress-test).
+
+> **Experimental status** — Passing cases do not establish formal correctness. This is an independent research-stage tool, not an official Anthropic or Foundry project.
 
 [Try the demo](#quick-start) · [Getting started](docs/src/pages/introduction/getting-started.md) · [CLI reference](docs/src/pages/reference/rf.md)
 
@@ -191,15 +193,18 @@ We ran the native harness on x86-64 Linux with Bazel 9.3.1 and [Rattle at `3237c
 
 The starter passed 10,000 accepted cases per property at seed `2026`. To check that the runner could detect a regression, we also introduced a rounding error. RattleFuzz found `[255, 255]`, reduced it to `[1, 1]` in seven attempts and replayed the smaller case successfully after the fix.
 
-### Reproduce the stress run
+### Million-case stress test
 
-The stress run passed **1,000,000 accepted cases** at seed `1000000`.
+We ran three native campaigns in parallel with seed `1000000`. Each campaign used its own property-specific input stream.
 
 | Property | Accepted | Discarded | Failures |
 | --- | ---: | ---: | ---: |
 | Average | 333,333 | 0 | 0 |
 | Division | 333,333 | 37,076 | 0 |
 | Stack | 333,334 | 0 | 0 |
+| **Total** | **1,000,000** | **37,076** | **0** |
+
+### Reproduce the stress run
 
 Follow the [native installation guide](docs/src/pages/introduction/installation.md), then run `./native.sh --runs 256 --seed 42` from this checkout. Change into the trial directory it prints and run these commands with the installed `rf` binary.
 
