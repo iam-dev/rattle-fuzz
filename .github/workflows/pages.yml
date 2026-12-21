@@ -32,6 +32,9 @@ jobs:
       - name: Prepare static Markdown and page-local skip links
         working-directory: docs/dist/public
         run: |
+          # Vocs emits root-relative links in the Markdown exports.
+          find assets/md -name '*.md' -exec sed -i 's@](/@](https://iam-dev.github.io/rattle-fuzz/@g' {} +
+          sed -i 's@](/@](https://iam-dev.github.io/rattle-fuzz/@g; s@<!-- Source: /@<!-- Source: https://iam-dev.github.io/rattle-fuzz/@g' llms.txt llms-full.txt
           cp -R assets/md/. .
           find . -name "*.html" -exec sed -i -E 's@href="/[^"]*#vocs-content"@href="#vocs-content"@g' {} +
       - uses: actions/upload-pages-artifact@v3

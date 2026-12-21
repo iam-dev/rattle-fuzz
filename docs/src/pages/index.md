@@ -26,3 +26,5 @@ Test Rattle programs with generated inputs. When a property fails, `rf` saves th
 - [Commands and flags](/reference/rf)
 - [Project configuration](/reference/configuration)
 - [Harness protocol](/reference/protocol)
+- [Prompting](/introduction/prompting)
+- [Documentation for agents](/introduction/agents)

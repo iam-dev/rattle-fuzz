@@ -15,6 +15,8 @@ export default defineConfig({
     { text: "Introduction", items: [
       { text: "Getting Started", link: "/introduction/getting-started" },
       { text: "Installation", link: "/introduction/installation" },
+      { text: "Prompting", link: "/introduction/prompting" },
+      { text: "Documentation for agents", link: "/introduction/agents" },
     ] },
     { text: "Testing", items: [
       { text: "Writing tests", link: "/testing" },
