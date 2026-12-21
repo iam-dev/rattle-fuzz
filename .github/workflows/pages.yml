@@ -33,7 +33,7 @@ jobs:
         working-directory: docs/dist/public
         run: |
           cp -R assets/md/. .
-          find . -name "*.html" -exec sed -i -E 's@href="/[^"]*#vocs-content"@href="#vocs-content"@g' {} +/
+          find . -name "*.html" -exec sed -i -E 's@href="/[^"]*#vocs-content"@href="#vocs-content"@g' {} +
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs/dist/public
