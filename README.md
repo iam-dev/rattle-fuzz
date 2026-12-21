@@ -166,6 +166,10 @@ Property tests complement Rattle's proofs. They test examples and generated inpu
 
 See the [changelog](CHANGELOG.md) for release details and seed compatibility.
 
+## AI assistants
+
+See [Prompting](docs/src/pages/introduction/prompting.md) for example testing tasks and [Documentation for agents](docs/src/pages/introduction/agents.md) for Markdown guides and indexes.
+
 ## Contributing to the docs
 
 Run `cargo test --locked` from the checkout to check the portable examples. To preview the documentation with Node.js 24 and npm, run the following commands.
