@@ -1,45 +1,68 @@
 # RattleFuzz
 
+**Fuzz first. Prove second.**
+
+Forge-inspired property testing for [Anthropic's Rattle](https://github.com/anthropics/rattle), a Rust-like language for formally verified systems software.
+
 [![CI](https://github.com/iam-dev/rattle-fuzz/actions/workflows/ci.yml/badge.svg)](https://github.com/iam-dev/rattle-fuzz/actions/workflows/ci.yml)
 ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange)
 ![Native target](https://img.shields.io/badge/native-Linux%20x86__64-blue)
 ![Experimental](https://img.shields.io/badge/status-experimental-yellow)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-**Find bugs in Rattle programs with reproducible property tests and small counterexamples.**
+Find concrete failures, reduce them to small counterexamples, and replay them after a fix — before investing in a formal proof.
 
-RattleFuzz (`rf`) is a property-based testing tool for [Rattle](https://github.com/anthropics/rattle), a Rust-inspired language for writing and formally verifying systems software. Describe what your code should do, and RattleFuzz checks that behavior across many generated inputs.
+> **Experimental status:** the CLI and portable Rust demo have automated tests. Native Rattle compilation and proof validation have not yet been verified. This is an independent research-stage tool, not an official Anthropic or Foundry project.
 
-When a property returns `Some(false)`, `rf` saves the input and reruns it. If the failure repeats, `rf` tries smaller inputs. Replay the saved counterexample after fixing the bug.
+[Try the demo](#quick-start) · [Getting started](docs/src/pages/introduction/getting-started.md) · [CLI reference](docs/src/pages/reference/rf.md)
 
-> **Experimental status.** Tested with the portable Rust demo and automated tests. Native Rattle compilation and proof validation are still unverified.
+![Development workflow: express an expected property, generate test inputs, shrink and replay failures, then pursue formal verification separately with Rattle.](assets/readme/workflow.svg)
 
-[Getting started](docs/src/pages/introduction/getting-started.md) · [CLI reference](docs/src/pages/reference/rf.md)
+## Why test formally verified software?
 
-## Why RattleFuzz?
+A proof can establish that a program meets its formal specification under stated assumptions. It cannot, on its own, tell you whether that specification captures every behaviour you intended.
 
-- **Fuzz testing** — exercise a function with many combinations of unsigned integers, including boundary values.
-- **Invariant testing** — check that your data structure maintains its expected behavior across a sequence of operations.
-- **Reproducible runs** — use a fixed seed to generate the same cases for each property. Saved failures replay first, followed by fixtures and then generated inputs.
-- **Shrinking** — reduce a repeatable explicit property failure to a small input that helps you understand the bug.
-- **Replay** — run a saved counterexample against a rebuilt program to verify a fix.
-- **Unit tests** — run ordinary Rattle tests alongside your properties.
+RattleFuzz (`rf`) is designed to complement Rattle's proof workflow during development. Write a property expressing what your code should do, exercise it with generated inputs, and use concrete failures to refine your implementation or test assumptions. Passing a fuzz campaign is evidence from the tested cases, not a proof of correctness.
 
-## Try it
+The workflow takes inspiration from Foundry's fuzz and invariant testing. RattleFuzz is its own CLI, with a different harness and configuration format.
 
-Try the portable demo from the RattleFuzz checkout on Linux with Rust 1.85 or newer and Bash installed.
+## What you can do
+
+| Capability | What it gives you |
+| --- | --- |
+| **Property-based fuzz testing** | Generate unsigned integer inputs, including boundary values. |
+| **Stateful invariant testing** | Explore sequences of operations and check properties as state changes. |
+| **Deterministic generation** | Reproduce generated cases with the same seed, property configuration and compatible CLI version. |
+| **Automatic shrinking** | Reduce a repeatable, explicit property failure to a smaller input or sequence. |
+| **Failure replay** | Save a counterexample locally, then rerun it against a rebuilt harness. |
+| **Unit and smoke tests** | Run ordinary tests alongside known inputs and generated campaigns. |
+
+Saved failures are checked before fixtures, followed by new generated cases.
+
+## Quick start
+
+**Try the portable demo without building Rattle.** You need Linux, Rust 1.85+ and Bash.
 
 ```sh
 git clone https://github.com/iam-dev/rattle-fuzz.git
 cd rattle-fuzz
-cargo install --locked --path .
+cargo build --locked
 ./demo.sh -n 256 -s 42
 ```
 
-The demo tests integer rounding, division and a stack using a Rust stand-in for the Rattle test executable.
+The demo exercises rounding, integer division and a stack through a Rust stand-in for the Rattle test executable. It tests the generated wrapper logic and CLI, not native Rattle compilation or proofs.
 
-For your own Rattle package, follow the [installation guide](docs/src/pages/introduction/installation.md) to prepare the Rattle toolchain, then [Getting started](docs/src/pages/introduction/getting-started.md) to set up the starter project.
+To install `rf` on your PATH:
+
+```sh
+cargo install --locked --path .
+```
+
+For a native Rattle package, see the [installation guide](docs/src/pages/introduction/installation.md) and [Getting started](docs/src/pages/introduction/getting-started.md). The native workflow is documented but remains unverified.
 
 ## Write a property
+
+The following shows the intended native Rattle workflow. Native compilation has not yet been verified.
 
 Suppose you want to test a function that calculates the midpoint of two bytes. A property compares its result with a reference calculation using wider integers to avoid overflow.
 
@@ -86,9 +109,9 @@ After any saved counterexample passes, RattleFuzz tries the fixtures, then gener
 
 Learn more about [fuzz testing](docs/src/pages/testing/fuzz-testing.md) and [configuring properties](docs/src/pages/reference/configuration.md).
 
-## Find and fix a bug
+## Find a bug. Shrink it. Replay it.
 
-Imagine the midpoint implementation divides each number by two before adding them.
+Consider a midpoint implementation that avoids overflow by dividing each byte before adding them:
 
 ```rust
 pub fn midpoint(a: u8, b: u8) -> u8 {
@@ -96,35 +119,41 @@ pub fn midpoint(a: u8, b: u8) -> u8 {
 }
 ```
 
-In a fresh starter with no saved failures, rebuild the buggy harness and run the first fixture.
+When both operands are odd, rounding down twice loses a carry. The `average` property compares the result with a calculation using wider integers.
 
-```sh
-bazel test //tools/my_demo:demo_test
-rf fuzz --match average -n 1 -s 42
-```
+![Portable rounding example: the failing fixture [255, 255] is reduced to [1, 1]; the buggy result is zero, while the expected midpoint is one.](assets/readme/counterexample.svg)
 
-Example output from the portable test harness with the rounding bug enabled.
+Example output from the portable test harness with the rounding bug enabled:
 
 ```text
 demo::rf_generated::average: Fail [255, 255], saved to .rf/failures/average.json
 demo::rf_generated::average reduced to [1, 1] in 7 attempts
 ```
 
-The first fixture, `[255, 255]`, exposes a rounding error. RattleFuzz saves the failure and reduces it to `[1, 1]`. For that input the buggy function returns zero, but the expected midpoint is one.
-
-Inspect the saved input.
+To try the same scenario in the documented, experimental native starter, introduce the bug, rebuild, and run the first fixture (from `tools/my_demo`, with no previous saved failure):
 
 ```sh
+bazel test //tools/my_demo:demo_test
+rf fuzz --match average -n 1 -s 42
 cat .rf/failures/average.json
 ```
 
-After correcting the implementation and rebuilding your harness, replay the failure.
+Fix the carry:
+
+```rust
+pub fn midpoint(a: u8, b: u8) -> u8 {
+    a / 2 + b / 2 + (a & b & 1)
+}
+```
+
+Rebuild and replay the recorded input:
 
 ```sh
+bazel test //tools/my_demo:demo_test
 rf replay --match average
 ```
 
-If replay passes, run the fuzz campaign again. The starter already includes `[1, 1]` as a fixture, so future runs check it even after cleanup.
+A passing replay confirms the recorded case now passes; it does not prove that the implementation is correct for every input. An empty replay can also succeed, so confirm that a saved case was executed. Run another campaign afterward and keep important regression inputs as fixtures.
 
 See the [replay guide](docs/src/pages/testing/replay.md) for confirmation states, diagnostics and record cleanup.
 
@@ -158,21 +187,44 @@ See [invariant testing](docs/src/pages/testing/invariant-testing.md).
 
 Use `--match` to select tests, `-n` to set the number of accepted cases per property, and `-s` to choose a seed. See the [complete CLI reference](docs/src/pages/reference/rf.md) for all options.
 
-## Current status
+## Current status and limitations
 
-RattleFuzz is an experimental Linux tool. Only run it on code you trust. It supports unsigned integer inputs (`u8`, `u16`, `u32`, `u64`) and bounded byte sequences (`Vec<u8>`). It runs each case in a fresh process with a timeout and a combined 1 MiB output limit. The process inherits your environment and filesystem access, so use an isolated environment.
+RattleFuzz is an experimental tool. Use it only with trusted code and harnesses.
 
-Property tests complement Rattle's proofs. They test examples and generated inputs, while proofs establish properties under their formal assumptions. Coverage-guided fuzzing and shrinking of signal-only failures are not yet supported.
+| Area | Status |
+| --- | --- |
+| Portable Rust demo and automated CLI tests | Implemented and tested by the project |
+| Native Rattle compilation and proof validation | Not yet verified |
+| Input types | `u8`, `u16`, `u32`, `u64`, bounded `Vec<u8>` |
+| Fuzzing strategy | Seeded generation and fixtures; no coverage-guided fuzzing |
+| Shrinking | Repeatable explicit property failures; not signal-only failures or timeouts |
+| Execution | A fresh process per input, with a timeout and combined 1 MiB output limit |
+
+The harness inherits your environment and filesystem access; process isolation is not a security sandbox. Run trusted harnesses in an isolated environment, and keep private counterexamples and diagnostics under `.rf/` out of version control.
 
 See the [changelog](CHANGELOG.md) for release details and seed compatibility.
 
 ## AI assistants
 
-See [Prompting](docs/src/pages/introduction/prompting.md) for example testing tasks and [Documentation for agents](docs/src/pages/introduction/agents.md) for Markdown guides and indexes.
+The agent-friendly documentation helps coding assistants select properties, generate harnesses and reproduce failures.
 
-## Contributing to the docs
+- [Prompting examples](docs/src/pages/introduction/prompting.md)
+- [Documentation for agents](docs/src/pages/introduction/agents.md)
+- [Markdown documentation index](https://iam-dev.github.io/rattle-fuzz/llms.txt)
 
-Run `cargo test --locked` from the checkout to check the portable examples. To preview the documentation with Node.js 24 and npm, run the following commands.
+When reporting results, distinguish the portable harness from a native Rattle build, record the command and seed, and never treat a passing campaign as a proof.
+
+## Contributing
+
+Feedback from developers exploring Rattle, property-based testing and formal verification is welcome. In particular, reproducible reports about native toolchain integration are useful at this stage.
+
+Run the automated tests:
+
+```sh
+cargo test --locked
+```
+
+To preview the documentation with Node.js 24 and npm:
 
 ```sh
 cd docs
