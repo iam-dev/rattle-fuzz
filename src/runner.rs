@@ -57,6 +57,13 @@ fn invoke(
     {
         report!("{}", String::from_utf8_lossy(&data));
     }
+    if input.is_some() && opt.verbose {
+        for line in data.split_inclusive(|&b| b == b'\n') {
+            if !line.starts_with(b"RF1 ") {
+                crate::diagnostics::forward(line);
+            }
+        }
+    }
     let Some(status) = status else {
         return Ok(Outcome::Timeout);
     };
@@ -99,6 +106,29 @@ fn invoke(
     )
 }
 impl Test<'_> {
+    fn check_binary(&self) -> Result<()> {
+        let mut command = Command::new(self.bin);
+        command.args([self.id, "rf-check"]).stdin(Stdio::null());
+        let (status, data) = capture::run(
+            &mut command,
+            Duration::from_millis(self.opt.timeout_ms),
+            &self.opt.signal,
+        )?;
+        let status = status
+            .with_context(|| format!("{}: wrapper fingerprint check timed out", self.name))?;
+        let expected = format!(
+            "RF1 {} {}\n",
+            self.property.name,
+            self.property.fingerprint()
+        );
+        ensure!(
+            status.code() == Some(50) && data == expected.as_bytes(),
+            "{}: wrapper fingerprint check failed; rebuild the harness and refresh the test list",
+            self.name
+        );
+        Ok(())
+    }
+
     fn launch(&self, input: Option<&[u64]>) -> Result<Outcome> {
         self.launch_with_seed(input, self.opt.seed)
     }
@@ -127,8 +157,9 @@ impl Test<'_> {
                 Outcome::Reject => {
                     rejected += 1;
                     ensure!(
-                        rejected <= u64::from(self.opt.max_rejects),
-                        "{}: reject budget exhausted",
+                        rejected
+                            <= u64::from(self.opt.max_rejects.unwrap_or(self.opt.runs.max(256))),
+                        "{}: reject budget exhausted after {rejected} discards; adjust --max-rejects or input bounds",
                         p.name
                     )
                 }
@@ -138,7 +169,7 @@ impl Test<'_> {
                 break;
             }
         }
-        println!(
+        progress!(
             "{}: {accepted} accepted, {rejected} rejected, {:.1} cases/s, seed {}",
             p.name,
             accepted as f64 / start.elapsed().as_secs_f64(),
@@ -213,27 +244,43 @@ pub fn run(project: &Project, opt: &Options) -> Result<bool> {
         !selected.is_empty() || (smoke && !units.is_empty()),
         "no matching tests"
     );
+    if !selected.is_empty() {
+        project.check_source()?;
+        if opt.action != Some(Action::Replay) {
+            for test in &selected {
+                test.check_binary()?;
+            }
+        }
+    }
     if smoke {
         for (id, name) in units {
             let result = invoke(opt, &bin, id, name, None)?;
-            println!("{name}: {result:?}");
+            progress!("{name}: {result:?}");
             if result != Outcome::Pass {
                 return Ok(false);
             }
         }
         for test in &selected {
             let result = test.launch(None)?;
-            println!("{} smoke: {result:?}", test.property.name);
+            progress!("{} smoke: {result:?}", test.property.name);
             if result != Outcome::Pass {
                 return Ok(false);
             }
         }
     }
     if opt.action != Some(Action::Test) {
+        let mut replayed = 0;
         for test in &selected {
+            if !test.path().try_exists()? {
+                continue;
+            }
+            replayed += 1;
             if !test.replay()? {
                 return Ok(false);
             }
+        }
+        if opt.action == Some(Action::Replay) && replayed == 0 {
+            progress!("no saved cases for selected properties");
         }
         if opt.action != Some(Action::Replay) {
             for test in selected {

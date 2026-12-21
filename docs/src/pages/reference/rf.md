@@ -21,7 +21,7 @@ Without a command, `rf` runs unit and smoke tests, saved cases, then fresh campa
 | `rf test` | Run plain unit tests and smoke cases once. |
 | `rf fuzz` | Replay saved scalar failures and generate integer tuples. |
 | `rf invariant` | Replay saved vector failures and generate byte sequences. |
-| `rf replay` | Run saved cases only. An empty failure directory starts no processes. |
+| `rf replay` | Run saved cases only. An empty replay prints `no saved cases for selected properties` and starts no processes. |
 | `rf clean` | Delete saved failures and diagnostics for configured properties. Use `--match` to narrow the selection. |
 | `rf clean --all` | Delete all regular JSON files in both record directories, including records for removed properties. Cannot be combined with `--match`. |
 
@@ -32,10 +32,10 @@ Without a command, `rf` runs unit and smoke tests, saved cases, then fresh campa
 | `-n, --runs` | 256 | Positive number of accepted cases per property |
 | `-s, --seed` | 42 | Unsigned 64-bit seed |
 | `--match` | All | Case-sensitive substring of a property name or qualified unit test name |
-| `--max-rejects` | 256 | Allowed discards per property before the next discard stops the run |
+| `--max-rejects` | Larger of 256 and `--runs` | Allowed discards per property before the next discard stops the run |
 | `--shrink-limit` | 256 | Maximum reduction attempts. Set to zero to keep the original input. |
 | `--timeout-ms` | 5000 | Positive child timeout in milliseconds |
-| `-v, --verbose` | Off | Print each harness invocation to stderr |
+| `-v, --verbose` | Off | Show test invocations and non-protocol stdout on stderr |
 | `-h, --help` | | Show help |
 | `-V, --version` | | Print the CLI version |
 
@@ -60,6 +60,7 @@ rf replay --match division
 | 0 | All selected checks passed or replay found no saved cases |
 | 1 | A test failed, timed out or terminated by signal |
 | 2 | Invalid configuration, discovery or protocol error, exhausted reject budget or inconsistent replay |
+| 129 | Runner received SIGHUP |
 | 130 | Runner interrupted by Ctrl-C (SIGINT) |
 | 143 | Runner stopped by SIGTERM |
 

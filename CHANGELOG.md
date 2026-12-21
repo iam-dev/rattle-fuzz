@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 (unreleased)
+
+- **Upgrade** — Run `rf generate` and rebuild the harness and test list. Old wrappers lack the new `rf-check` probe. Existing seeds and compatible saved cases still work.
+- The default discard allowance is now the larger of 256 and the requested runs per property. Explicit limits including zero still win.
+- Scalar reduction tries boundary values and bisects the remaining interval. Each improvement is confirmed before it replaces the saved input. A protocol error during reduction leaves the confirmed failure visible and exits 1.
+- Verbose campaigns show property stdout. A partial print no longer merges with the RF1 line. Empty replay reports that no saved cases were found.
+- SIGHUP stops the harness group and exits 129. A closed stdout pipe no longer panics.
+
 ## 0.1.1
 
 - A stalled stderr reader no longer blocks timeout handling or cancellation. The bounded writer may drop diagnostics under backpressure.

@@ -91,7 +91,7 @@ impl Property {
         );
         Ok(())
     }
-    fn wrapper(&self) -> String {
+    fn template(&self) -> String {
         let name = &self.name;
         let mut parse = String::new();
         let mut params = vec![];
@@ -135,16 +135,28 @@ fn {name}() -> u8 {{
     let mut words = std::env::args().skip(2);
     match words.next() {{
         None => return match super::properties::{name}({smoke}) {{ Some(true) => 0, _ => 1 }},
+        Some(marker) if marker == "rf-check" => {{
+            if words.next().is_some() {{ return 1; }}
+            println!("RF1 {name} @HASH@");
+            return 0;
+        }},
         Some(marker) => if marker != "rf1" {{ return 1; }},
     }}
 {parse}    match super::properties::{name}({params}) {{
-        Some(true) => {{ println!("RF1 {name} pass"); 0 }}
-        Some(false) => {{ println!("RF1 {name} fail"); 1 }}
-        None => {{ println!("RF1 {name} reject"); 0 }}
+        Some(true) => {{ println!("\nRF1 {name} pass"); 0 }}
+        Some(false) => {{ println!("\nRF1 {name} fail"); 1 }}
+        None => {{ println!("\nRF1 {name} reject"); 0 }}
     }}
 }}
 "#
         )
+    }
+    pub fn fingerprint(&self) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(self.template()))
+    }
+    fn wrapper(&self) -> String {
+        self.template().replace("@HASH@", &self.fingerprint())
     }
 }
 const GENERATED: &str = "src/rf_generated.rt";
@@ -164,11 +176,24 @@ impl Project {
         }
         Ok(m)
     }
-    pub fn generate(&self) -> Result<()> {
+    fn source(&self) -> String {
         let mut text = HEADER.to_owned();
         for p in &self.properties {
             text += &p.wrapper()
         }
+        text
+    }
+    pub fn check_source(&self) -> Result<()> {
+        let source = fs::read_to_string(GENERATED)
+            .context("read generated wrappers; run rf generate and rebuild")?;
+        ensure!(
+            source == self.source(),
+            "stale wrapper source or schema: run rf generate and rebuild"
+        );
+        Ok(())
+    }
+    pub fn generate(&self) -> Result<()> {
+        let text = self.source();
         if std::path::Path::new(GENERATED).try_exists()? {
             ensure!(
                 fs::read_to_string(GENERATED)?.starts_with(HEADER),

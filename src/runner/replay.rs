@@ -65,7 +65,7 @@ pub(crate) fn clean(project: &Project, opt: &Options, all: bool) -> Result<()> {
     // Complete validation and enumeration before deleting the first record.
     for file in targets {
         fs::remove_file(&file)?;
-        println!("Removed {}", file.display());
+        progress!("Removed {}", file.display());
     }
     Ok(())
 }
@@ -79,7 +79,7 @@ fn write_private(path: PathBuf, data: &impl Serialize) -> Result<()> {
     Ok(())
 }
 impl Test<'_> {
-    fn path(&self) -> PathBuf {
+    pub(super) fn path(&self) -> PathBuf {
         path("failures", self.property)
     }
     fn schema(&self, canonical: bool) -> Result<String> {
@@ -107,9 +107,7 @@ impl Test<'_> {
     }
     pub(super) fn replay(&self) -> Result<bool> {
         let path = self.path();
-        if !path.try_exists()? {
-            return Ok(true);
-        }
+
         let record: Record = serde_json::from_slice(&fs::read(path)?)?;
         ensure!(
             record.protocol == "rf1"
@@ -132,6 +130,9 @@ impl Test<'_> {
                 self.digest
             )
         }
+        if self.opt.action == Some(Action::Replay) {
+            self.check_binary()?;
+        }
         let result = self.launch_with_seed(Some(&record.input), record.seed)?;
         let state = match record.state {
             Some(State::Confirmed) => "confirmed",
@@ -139,9 +140,10 @@ impl Test<'_> {
             Some(State::Unstable) => "unstable",
             None => "legacy",
         };
-        println!(
+        progress!(
             "{} replay {:?}: {result:?} (saved state: {state})",
-            self.name, record.input
+            self.name,
+            record.input
         );
         match result {
             Outcome::Pass => Ok(true),
@@ -182,30 +184,25 @@ impl Test<'_> {
         if outcome != Outcome::Fail {
             return Ok(false);
         }
-        let mut best = x;
-        while r.attempts < self.opt.shrink_limit {
-            let mut next = None;
-            for candidate in cases::smaller(self.property, &best) {
-                if r.attempts == self.opt.shrink_limit {
-                    break;
-                }
-                r.attempts += 1;
-                if self.launch(Some(&candidate))? == Outcome::Fail {
-                    next = Some(candidate);
-                    break;
-                }
+        let reduction = cases::reduce(self.property, x, self.opt.shrink_limit, |candidate| {
+            r.attempts += 1;
+            if self.launch(Some(candidate))? != outcome {
+                return Ok(false);
             }
-            match next {
-                Some(v) => best = v,
-                None => break,
-            }
-        }
-        if self.launch(Some(&best))? != outcome {
-            r.state = Some(State::Unstable);
+            ensure!(
+                self.launch(Some(candidate))? == outcome,
+                "unstable reduction"
+            );
+            r.input = candidate.to_vec();
             self.save(&r)?;
-            bail!("unstable reduction, original retained")
+            Ok(true)
+        });
+        if let Err(error) = reduction {
+            report!(
+                "{}: reduction stopped: {error:#}; retaining confirmed case",
+                self.name
+            );
         }
-        r.input = best;
         self.save(&r)?;
         report!(
             "{} reduced to {:?} in {} attempts",

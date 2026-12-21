@@ -51,7 +51,9 @@ A changed binary produces a warning with both digests. The runner resolves the n
 
 Each property has one file under `.rf/failures/`. It includes the original and reduced inputs, seed, outcome, attempts, protocol, qualified name and SHA-256 digests of the schema and binary.
 
-The runner saves before confirming. Only repeatable explicit failures are reduced. Signals and timeouts are retried without shrinking. A flaky result leaves the original case on disk.
+The runner saves before confirming. Only repeatable explicit failures are reduced. Signals and timeouts are retried without shrinking. The reducer tries the minimum and its neighbor, then bisects the remaining range. This works best for threshold failures. It does not guarantee a global minimum.
+
+Each smaller failure must repeat before the runner saves it. If a candidate is unstable or produces a protocol error, reduction stops with exit 1 and the last confirmed input stays on disk. Check the diagnostic before resuming. The shrink limit counts candidate attempts, excluding confirmation runs.
 
 :::tip
 Use separate properties for independent assertions. The reducer recognizes the property and its explicit failure response. It cannot identify which assertion failed.
@@ -61,7 +63,7 @@ A successful replay allows fresh cases on the next campaign. Add important regre
 
 ### Inspect and clean records
 
-New records have a `state` field. A case starts as `pending`, becomes `confirmed` on reproduction and is marked `unstable` if confirmation or final replay disagrees. Replay prints the saved state alongside the new outcome. It labels older records without a state as `legacy`.
+New records have a `state` field. A case starts as `pending`, becomes `confirmed` on reproduction and is marked `unstable` if initial confirmation disagrees. Replay prints the saved state alongside the new outcome. It labels older records without a state as `legacy`.
 
 Protocol errors write a separate private file under `.rf/diagnostics/`. Check its input and error before rerunning. Passing replays retain regression inputs. To delete both kinds of records for configured properties whose names contain `average`, run the following command.
 

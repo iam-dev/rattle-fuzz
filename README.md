@@ -105,6 +105,8 @@ bazel test //tools/my_demo:demo_test
 rf fuzz --match average -n 1000 -s 42
 ```
 
+**Upgrading to v0.1.2** — Run `rf generate` and rebuild your harness and test list once. The runner compares generated source with the manifest, then asks each selected wrapper for its fingerprint. This catches a stale smoke case even when you regenerated the file but forgot to rebuild. Edits to the property body still require a rebuild. The fingerprint covers the wrapper only.
+
 After any saved counterexample passes, RattleFuzz tries the fixtures, then generates more inputs until it has accepted 1,000 cases or encounters a failure or error.
 
 Learn more about [fuzz testing](docs/src/pages/testing/fuzz-testing.md) and [configuring properties](docs/src/pages/reference/configuration.md).
@@ -214,7 +216,7 @@ rf --match division -n 333333 -s 1000000 --max-rejects 100000
 rf --match stack    -n 333334 -s 1000000 --max-rejects 100000
 ```
 
-The division property discards zero divisors. Discards, smoke tests and saved replays do not count toward the million accepted cases. Generated inputs can repeat.
+The division property discards zero divisors. Discards, smoke tests and saved replays do not count toward the million accepted cases. Generated inputs can repeat. Reconstructing the v0.1.1 average stream gave 55,253 distinct pairs out of 65,536 possible byte pairs.
 
 ### Test an upstream library
 
@@ -229,7 +231,9 @@ cargo build --locked --release
 
 The [native workflow](.github/workflows/native.yml) runs the starter and upstream example on a dedicated, isolated x86-64 Linux runner labeled `rattle`. Provide AVX2, 32 GiB of RAM, Rustup with a default Rust toolchain, GCC, GNU tools, Python 3 and Bazel 9.3.1. The first run bootstraps the compiler. Subsequent runs reuse the compiler and Bazel cache under `~/.cache/rattle-fuzz/<revision>/`. Reserve that cache for trusted builds.
 
-Run **Native Rattle** manually on `main`, or set the repository variable `RF_NATIVE_CI=true` to run it on relevant pushes to `main`. Pull requests use the portable suite and docs build.
+Run **Native Rattle** manually on `main`, or set the repository variable `RF_NATIVE_CI=true` to run it on relevant pushes to `main`. The supplied pull request workflow runs only the portable suite and docs build.
+
+**Runner isolation** — A workflow condition alone cannot prevent another workflow from targeting a self-hosted runner. Before registering one, require approval for all outside contributors and restrict runner access to this trusted workflow on `main` where supported. Use disposable isolated machines without secrets or access to private networks. Never restore a cache writable by untrusted jobs. If you cannot enforce isolation, keep the runner unregistered and run `./native.sh` locally.
 
 ## Current status and limitations
 

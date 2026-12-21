@@ -11,8 +11,8 @@ check() {
         exit 1
     fi
 }
-check 50 'RF1 division reject' division rf1 7 0
-check 50 'RF1 stack pass' stack rf1
+check 50 $'\nRF1 division reject' division rf1 7 0
+check 50 $'\nRF1 stack pass' stack rf1
 check 51 '' average RF1 1 1
 check 51 '' average rf1 1
 check 51 '' average rf1 1 2 3

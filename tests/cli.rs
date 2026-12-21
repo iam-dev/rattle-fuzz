@@ -65,6 +65,7 @@ const LIST: &str = "0000000000000001 demo::rf_generated::average\n00000000000000
 fn setup(mode: &str) -> tempfile::TempDir {
     let d = init();
     let p = d.path();
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
     let bin = p.join("demo_test_harness");
     fs::write(&bin, include_str!("harness.sh")).unwrap();
     fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
@@ -166,7 +167,9 @@ fn schema_drift() {
     let mut m = read(&path);
     m["properties"][0]["args"][0]["type"] = json!("u16");
     fs::write(path, m.to_string()).unwrap();
-    assert!(run(p, &["replay"], 2).contains("schema"));
+    run(p, &["generate"], 0);
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
+    assert!(run(p, &["replay"], 2).contains("incompatible property or schema"));
 }
 #[test]
 fn preserve_original() {
@@ -183,7 +186,7 @@ fn preserve_original() {
 #[test]
 fn no_fresh_replay() {
     let d = setup("ok");
-    run(d.path(), &["replay"], 0);
+    assert!(run(d.path(), &["replay"], 0).contains("no saved cases"));
     assert!(!d.path().join("calls").exists());
 }
 #[test]
@@ -210,6 +213,8 @@ fn bounded_and_wide() {
     a["fixtures"] = json!([]);
     a["smoke"] = json!([18446744073709551615u64, 4]);
     fs::write(&path, m.to_string()).unwrap();
+    run(p, &["generate"], 0);
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
     run(p, &["fuzz", "--match", "average", "-n", "20"], 0);
     for line in calls(p).lines() {
         assert!(
@@ -300,9 +305,11 @@ fn unstable_marked() {
     assert_eq!(read(&record(p, "average"))["state"], "unstable");
 }
 fn script(p: &Path, body: &str) {
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
+    fs::write(p.join("probe.sh"), include_str!("harness.sh")).unwrap();
     fs::write(
         p.join("demo_test_harness"),
-        format!("#!/bin/bash\n{body}\n"),
+        format!("#!/bin/bash\nif [[ $2 == rf-check ]]; then source probe.sh \"$@\"; fi\n{body}\n"),
     )
     .unwrap()
 }
@@ -386,7 +393,7 @@ fn review_replay_seed() {
 fn interrupts_stop_whole_group() {
     use rustix::process::{Pid, Signal, kill_process_group};
     use std::{os::unix::process::CommandExt, thread::sleep, time::Duration};
-    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
+    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143), (Signal::HUP, 129)] {
         let d = setup("ok");
         let p = d.path();
         script(
@@ -597,4 +604,114 @@ fn starter_excludes_records_from_git() {
         assert!(rules.starts_with(existing));
         assert_eq!(rules.lines().filter(|l| *l == "/.rf/").count(), 1);
     }
+}
+
+#[test]
+fn stale_source_then_stale_binary() {
+    let d = setup("ok");
+    let p = d.path();
+    let mut m = read(&p.join("rf.json"));
+    m["properties"][1]["smoke"] = json!([42, 0]);
+    fs::write(p.join("rf.json"), m.to_string()).unwrap();
+    assert!(run(p, &["test"], 2).contains("rf generate"));
+    run(p, &["generate"], 0);
+    assert!(run(p, &["test"], 2).contains("rebuild"));
+    assert!(!p.join("calls").exists());
+}
+
+#[test]
+fn threshold_and_interrupted_shrink() {
+    for error in [false, true] {
+        let d = setup("ok");
+        let p = d.path();
+        let mut m = read(&p.join("rf.json"));
+        m["properties"][0] = json!({"name":"average","args":[{"type":"u32"}],"smoke":[1],"fixtures":[[4294967295u64]]});
+        fs::write(p.join("rf.json"), m.to_string()).unwrap();
+        run(p, &["generate"], 0);
+        if error {
+            fs::write(p.join("interrupt"), "").unwrap();
+        }
+        script(
+            p,
+            r#"
+if [[ -f interrupt && $3 -gt 1000000 && $3 -lt 2000000000 ]]; then exit 50; fi
+if (( $3 >= 1000000 )); then echo 'RF1 average fail'; exit 51; fi
+echo 'RF1 average pass'; exit 50"#,
+        );
+        let text = run(p, &["fuzz", "-n", "1"], 1);
+        let r = read(&record(p, "average"));
+        assert_eq!(r["state"], "confirmed");
+        assert_eq!(r["original"], json!([4294967295u64]));
+        if error {
+            assert!(text.contains("reduction stopped") && text.contains("protocol"));
+            assert!(p.join(".rf/diagnostics/average.json").exists());
+            assert!(r["input"][0].as_u64().unwrap() < 4294967295);
+        } else {
+            assert_eq!(r["input"], json!([1000000]));
+        }
+    }
+}
+
+#[test]
+fn campaign_stdout_verbose() {
+    let d = setup("ok");
+    script(d.path(), "echo detail; echo 'RF1 average pass'; exit 50");
+    assert!(
+        run(
+            d.path(),
+            &["fuzz", "--match", "average", "-n", "1", "-v"],
+            0
+        )
+        .contains("detail")
+    );
+}
+
+#[test]
+fn closed_stdout_is_not_a_panic() {
+    let d = setup("ok");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .current_dir(d.path())
+        .arg("test")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn explicit_zero_reject_limit_wins() {
+    let d = setup("reject");
+    run(d.path(), &["fuzz", "-n", "10000", "--max-rejects", "0"], 2);
+    assert_eq!(calls(d.path()).lines().count(), 1);
+}
+
+#[test]
+fn probe_timeout_is_distinct_from_stale_build() {
+    let d = setup("ok");
+    fs::write(
+        d.path().join("demo_test_harness"),
+        "#!/bin/bash\nexec sleep 2\n",
+    )
+    .unwrap();
+    let msg = run(d.path(), &["test", "--timeout-ms", "100"], 2);
+    assert!(msg.contains("fingerprint check timed out"), "{msg}");
+}
+
+#[test]
+fn flaky_improvement_preserves_confirmed_input() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        r#"
+if [[ $3 == 0 && -e seen ]]; then echo 'RF1 average pass'; exit 50; fi
+if [[ $3 == 0 ]]; then touch seen; fi
+echo 'RF1 average fail'; exit 51"#,
+    );
+    let msg = run(p, &["fuzz", "--match", "average"], 1);
+    assert!(msg.contains("unstable reduction"));
+    let saved = read(&record(p, "average"));
+    assert_eq!(saved["input"], saved["original"]);
+    assert_eq!(saved["state"], "confirmed");
 }
