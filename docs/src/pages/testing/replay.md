@@ -1,0 +1,60 @@
+---
+description: Reproduce a rounding bug, inspect the saved input and verify a fix.
+---
+
+## Replaying failures
+
+A concrete input lets you check a fix even when the compiler assigns different test IDs. Try this in a disposable [native starter](/introduction/getting-started).
+
+::::steps
+
+### Introduce a rounding bug
+
+Replace the midpoint function in `src/lib.rt`. Leave the widened reference calculation unchanged.
+
+```rust [src/lib.rt]
+pub fn midpoint(a: u8, b: u8) -> u8 {
+    a / 2 + b / 2
+}
+```
+
+### Run the first fixture
+
+```bash
+bazel test //tools/my_demo:demo_test
+rf fuzz --match average -n 1
+cat .rf/failures/average.json
+```
+
+The first fixture is `[255, 255]`. Both divisions round down. The smaller input `[1, 1]` exposes the same error because the buggy function returns zero while the reference returns one.
+
+### Fix the carry
+
+```rust [src/lib.rt]
+pub fn midpoint(a: u8, b: u8) -> u8 {
+    a / 2 + b / 2 + (a & b & 1)
+}
+```
+
+### Replay the saved input
+
+```bash
+bazel test //tools/my_demo:demo_test
+rf replay --match average
+```
+
+::::
+
+A changed binary produces a warning with both digests. The runner resolves the new ID and checks the stored tuple. An incompatible schema or a newly discarded case stops replay.
+
+### What gets saved
+
+Each property has one file under `.rf/failures/`. It includes the original and reduced inputs, seed, outcome, attempts, protocol, qualified name and SHA-256 digests of the schema and binary.
+
+The runner saves before confirming. Only repeatable explicit failures are reduced. Signals and timeouts are retried without shrinking. A flaky result leaves the original case on disk.
+
+:::tip
+Use separate properties for independent assertions. The reducer recognizes the property and its explicit failure response. It cannot identify which assertion failed.
+:::
+
+A successful replay allows fresh cases on the next campaign. Add important regressions to the manifest as fixtures before a later failure replaces the record.

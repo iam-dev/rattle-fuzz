@@ -1,0 +1,7 @@
+{
+  "name":"rattle-fuzz-docs",
+  "private":true,
+  "type":"module",
+  "scripts":{"build":"vocs build","dev":"vocs dev","preview":"vocs preview"},
+  "dependencies":{"react":"19.3.1","react-dom":"19.3.1","vocs":"2.14.1","waku":"1.0.0-rc.5","vite":"^8.0.0","@vitejs/plugin-react":"^6.0.0"}
+}

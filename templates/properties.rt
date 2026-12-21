@@ -1,0 +1,27 @@
+pub fn average(a: u8, b: u8) -> Option<bool> {
+    Some(super::midpoint(a, b) as u16 == (a as u16 + b as u16) / 2)
+}
+
+pub fn division(a: u32, b: u32) -> Option<bool> {
+    if b == 0 { return None; }
+    Some((a / b) * b + a % b == a)
+}
+
+pub fn stack(actions: Vec<u8>) -> Option<bool> {
+    let mut values = Vec::new();
+    let mut size = 0usize;
+    for action in actions {
+        if action == 0 {
+            values.clear();
+            size = 0;
+        } else if action < 128 {
+            values.push(action);
+            size += 1;
+        } else {
+            if values.pop().is_some() != (size > 0) { return Some(false); }
+            if size > 0 { size -= 1; }
+        }
+        if values.len() != size { return Some(false); }
+    }
+    Some(true)
+}

@@ -1,0 +1,10 @@
+{
+  "crate_name": "demo",
+  "harness": "demo_test_harness",
+  "list": "test-list",
+  "properties": [
+    {"name":"average", "args":[{"type":"u8"},{"type":"u8"}], "smoke":[2,4], "fixtures":[[255,255],[1,1]]},
+    {"name":"division", "args":[{"type":"u32"},{"type":"u32"}], "smoke":[42,7], "fixtures":[[1,0],[42,7]]},
+    {"name":"stack", "args":[{"type":"Vec<u8>","depth":32}], "smoke":[], "fixtures":[[200,19,7,0,139],[]]}
+  ]
+}

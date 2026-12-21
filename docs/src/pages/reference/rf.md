@@ -1,0 +1,62 @@
+---
+description: All rf commands, flags, defaults and exit codes.
+---
+
+## rf
+
+Run tests and properties from the current directory.
+
+```text
+rf [OPTIONS] [COMMAND]
+```
+
+Without a command, `rf` runs unit and smoke tests, saved cases, then fresh campaigns in manifest order. The first failure stops the run.
+
+### Commands
+
+| Command | Behavior |
+| --- | --- |
+| `rf init` | Create rf.json, BUILD.bazel, example properties and wrappers in the current directory. Existing starter files are protected. |
+| `rf generate` | Validate the manifest and refresh src/rf_generated.rt. Rebuild with Bazel after generation. |
+| `rf test` | Run plain unit tests and smoke cases once. |
+| `rf fuzz` | Replay saved scalar failures and generate integer tuples. |
+| `rf invariant` | Replay saved vector failures and generate byte sequences. |
+| `rf replay` | Run saved cases only. An empty failure directory starts no processes. |
+
+### Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-n, --runs` | 256 | Positive number of accepted cases per property |
+| `-s, --seed` | 42 | Unsigned 64-bit seed |
+| `--match` | All | Case-sensitive substring of a property name or qualified unit test name |
+| `--max-rejects` | 256 | Allowed discards per property before the next discard stops the run |
+| `--shrink-limit` | 256 | Maximum reduction attempts. Set to zero to keep the original input. |
+| `--timeout-ms` | 5000 | Positive child timeout in milliseconds |
+| `-v, --verbose` | Off | Print each harness invocation to stderr |
+| `-h, --help` | | Show help |
+| `-V, --version` | | Print the CLI version |
+
+### Examples
+
+```bash [Repeat a scalar campaign]
+rf fuzz --match average -n 10000 -s 42
+```
+
+```bash [Trace one sequence]
+rf invariant --match stack -n 1 -v
+```
+
+```bash [Verify a fix]
+rf replay --match division
+```
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | All selected checks passed or replay found no saved cases |
+| 1 | A test failed, timed out or terminated by signal |
+| 2 | Invalid configuration, discovery or protocol error, exhausted reject budget or inconsistent replay |
+
+See [harness protocol](/reference/protocol) for the child process exit codes.

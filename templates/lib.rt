@@ -1,0 +1,10 @@
+#![dialect(Rust)]
+
+pub fn midpoint(a: u8, b: u8) -> u8 {
+    a / 2 + b / 2 + (a & b & 1)
+}
+
+#[cfg(test)]
+mod properties;
+#[cfg(test)]
+mod rf_generated;

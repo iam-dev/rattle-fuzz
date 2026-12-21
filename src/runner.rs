@@ -1,0 +1,236 @@
+mod replay;
+use crate::{
+    Action, Options, cases,
+    project::{Project, Property},
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Read, Seek},
+    os::unix::process::ExitStatusExt,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+use wait_timeout::ChildExt;
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+enum Outcome {
+    Pass,
+    Reject,
+    Fail,
+    Timeout,
+    Signal(i32),
+}
+struct Test<'a> {
+    name: String,
+    digest: &'a str,
+    opt: &'a Options,
+    bin: &'a Path,
+    id: &'a str,
+    property: &'a Property,
+}
+fn invoke(
+    opt: &Options,
+    bin: &Path,
+    id: &str,
+    name: &str,
+    input: Option<&[u64]>,
+) -> Result<Outcome> {
+    let mut command = Command::new(bin);
+    command.arg(id).stdin(Stdio::null());
+    if let Some(xs) = input {
+        command.arg("rf1").args(xs.iter().map(u64::to_string));
+    }
+    if opt.verbose {
+        eprintln!("{command:?}")
+    }
+    // A file keeps a noisy child from blocking on a full pipe.
+    let mut output = tempfile::tempfile()?;
+    let mut child = command
+        .stdout(output.try_clone()?)
+        .spawn()
+        .context("launch harness")?;
+    let Some(status) = child.wait_timeout(Duration::from_millis(opt.timeout_ms))? else {
+        let _ = child.kill();
+        child.wait()?;
+        return Ok(Outcome::Timeout);
+    };
+    if let Some(signal) = status.signal() {
+        return Ok(Outcome::Signal(signal));
+    }
+    let code = status.code().unwrap();
+    if code == 52 {
+        bail!("unknown test ID {}. Rebuild the test list", id)
+    }
+    if input.is_none() {
+        return match code {
+            50 => Ok(Outcome::Pass),
+            51 => Ok(Outcome::Fail),
+            _ => bail!("unexpected smoke exit {code}"),
+        };
+    }
+    ensure!(
+        output.metadata()?.len() <= 1048576,
+        "protocol: output exceeds 1 MiB"
+    );
+    output.rewind()?;
+    let mut data = Vec::new();
+    output.read_to_end(&mut data)?;
+    let mut replies = data
+        .split_inclusive(|&b| b == b'\n')
+        .filter(|l| l.starts_with(b"RF1 "));
+    let line = replies
+        .next()
+        .context("protocol: missing RF1 acknowledgment")?;
+    ensure!(
+        replies.next().is_none(),
+        "protocol: duplicate acknowledgment"
+    );
+    for (word, exit, outcome) in [
+        ("pass", 50, Outcome::Pass),
+        ("reject", 50, Outcome::Reject),
+        ("fail", 51, Outcome::Fail),
+    ] {
+        if code == exit && line == format!("RF1 {} {word}\n", name).as_bytes() {
+            return Ok(outcome);
+        }
+    }
+    bail!(
+        "protocol: unexpected acknowledgment {:?} with exit {code}",
+        String::from_utf8_lossy(line)
+    )
+}
+impl Test<'_> {
+    fn launch(&self, input: Option<&[u64]>) -> Result<Outcome> {
+        invoke(self.opt, self.bin, self.id, &self.property.name, input)
+    }
+    fn campaign(&self) -> Result<bool> {
+        let p = self.property;
+        let start = Instant::now();
+        let (mut accepted, mut rejected) = (0u32, 0u64);
+        for input in cases::stream(p, self.opt.seed) {
+            match self.launch(Some(&input))? {
+                Outcome::Pass => accepted += 1,
+                Outcome::Reject => {
+                    rejected += 1;
+                    ensure!(
+                        rejected <= u64::from(self.opt.max_rejects),
+                        "{}: reject budget exhausted",
+                        p.name
+                    )
+                }
+                other => return self.failure(input, other),
+            }
+            if accepted == self.opt.runs {
+                break;
+            }
+        }
+        println!(
+            "{}: {accepted} accepted, {rejected} rejected, {:.1} cases/s, seed {}",
+            p.name,
+            accepted as f64 / start.elapsed().as_secs_f64(),
+            self.opt.seed
+        );
+        Ok(true)
+    }
+}
+pub fn run(project: &Project, opt: &Options) -> Result<bool> {
+    let list = fs::read_to_string(&project.list).context("read test list")?;
+    let mut units = Vec::new();
+    let mut ids = HashSet::new();
+    let mut tests = HashMap::new();
+    for line in list.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        ensure!(fields.len() >= 2, "invalid test list");
+        match &fields[2..] {
+            [] | ["ignored"] | ["panics"] => (),
+            ["panics", bytes]
+                if bytes.len() % 2 == 0 && bytes.bytes().all(|c| c.is_ascii_hexdigit()) => {}
+            _ => bail!("invalid test annotation: {line}"),
+        }
+        let id = fields[0];
+        let name = fields[1];
+        if fields.len() == 2
+            && !name.starts_with(&format!("{}::rf_generated::", project.crate_name))
+            && opt.filter.as_ref().is_none_or(|s| name.contains(s))
+        {
+            units.push((id, name));
+        }
+        ensure!(
+            id.len() == 16
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+                && ids.insert(id),
+            "invalid or duplicate ID {id}"
+        );
+        ensure!(
+            tests.insert(fields[1], (id, fields.len())).is_none(),
+            "duplicate test name"
+        );
+    }
+    let bin = project.harness.canonicalize().context("locate harness")?;
+    let digest = replay::digest(&bin)?;
+    let mut selected = vec![];
+    for p in &project.properties {
+        if opt.filter.as_ref().is_some_and(|s| !p.name.contains(s))
+            || matches!(
+                (opt.action, p.vector()),
+                (Some(Action::Fuzz), true) | (Some(Action::Invariant), false)
+            )
+        {
+            continue;
+        }
+        let name = format!("{}::rf_generated::{}", project.crate_name, p.name);
+        let &(id, count) = tests
+            .get(name.as_str())
+            .with_context(|| format!("missing {name}"))?;
+        ensure!(count == 2, "ignored or expected-panic test {name}");
+        selected.push(Test {
+            name,
+            digest: &digest,
+            opt,
+            bin: &bin,
+            id,
+            property: p,
+        });
+    }
+    let smoke = opt.action.is_none() || opt.action == Some(Action::Test);
+    ensure!(
+        !selected.is_empty() || (smoke && !units.is_empty()),
+        "no matching tests"
+    );
+    if smoke {
+        for (id, name) in units {
+            let result = invoke(opt, &bin, id, name, None)?;
+            println!("{name}: {result:?}");
+            if result != Outcome::Pass {
+                return Ok(false);
+            }
+        }
+        for test in &selected {
+            let result = test.launch(None)?;
+            println!("{} smoke: {result:?}", test.property.name);
+            if result != Outcome::Pass {
+                return Ok(false);
+            }
+        }
+    }
+    if opt.action != Some(Action::Test) {
+        for test in &selected {
+            if !test.replay()? {
+                return Ok(false);
+            }
+        }
+        if opt.action != Some(Action::Replay) {
+            for test in selected {
+                if !test.campaign()? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}

@@ -1,0 +1,44 @@
+---
+description: Match Rattle test IDs, command arguments, RF1 replies and process statuses.
+---
+
+## Harness protocol
+
+RattleFuzz uses the plain Rattle test harness. The compiler emits a list containing a 16-digit lowercase hexadecimal ID and a qualified test name. IDs may change after a rebuild.
+
+```text [Illustrative test list]
+0000000000000001 demo::rf_generated::average
+0000000000000002 demo::rf_generated::division
+0000000000000003 demo::rf_generated::stack
+```
+
+### Inputs
+
+Smoke tests receive the ID alone. Campaigns add the case-sensitive marker `rf1` followed by canonical unsigned decimal values. An empty vector still needs the marker.
+
+```bash
+./demo_test_harness 0000000000000001
+./demo_test_harness 0000000000000001 rf1 255 255
+./demo_test_harness 0000000000000003 rf1
+./demo_test_harness 0000000000000003 rf1 1 0
+```
+
+### Outputs
+
+Campaign stdout must contain exactly one matching line beginning with `RF1 ` and ending with a newline. Send diagnostics to stderr.
+
+| Line | Harness exit | Result |
+| --- | --- | --- |
+| `RF1 average pass` | 50 | Accept |
+| `RF1 average reject` | 50 | Discard |
+| `RF1 average fail` | 51 | Confirm and reduce |
+| Missing or inconsistent | Any normal exit | Protocol error |
+
+Smoke mode uses exits 50 and 51 directly. Exit 52 means the harness lacks the ID. Check that the executable and list came from the same build. Signals and timeouts bypass line parsing.
+
+### Troubleshooting
+
+- **Missing wrapper** — Check `crate_name`, regenerate wrappers and rebuild.
+- **Missing acknowledgment** — Check marker, arity, decimal syntax, bounds and depth. Generated wrappers reject invalid arguments before calling a property.
+- **Duplicate acknowledgment** — Reserve lines beginning with `RF1 ` for the wrapper.
+- **Unknown test ID** — Rebuild and refresh both paths in [rf.json](/reference/configuration). The runner supports plain tests only.
