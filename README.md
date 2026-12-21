@@ -178,4 +178,4 @@ npm run dev
 
 ## License
 
-No license has been declared for RattleFuzz yet.
+RattleFuzz is licensed under the [Apache License 2.0](LICENSE).
