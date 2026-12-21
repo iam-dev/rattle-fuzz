@@ -16,12 +16,14 @@ Without a command, `rf` runs unit and smoke tests, saved cases, then fresh campa
 
 | Command | Behavior |
 | --- | --- |
-| `rf init` | Create rf.json, BUILD.bazel, example properties and wrappers in the current directory. Existing starter files are protected. |
+| `rf init` | Create rf.json, BUILD.bazel, example properties and wrappers in the current directory. Existing starter files are protected. The command adds `/.rf/` to the local `.gitignore` and preserves existing rules. |
 | `rf generate` | Validate the manifest and refresh src/rf_generated.rt. Rebuild with Bazel after generation. |
 | `rf test` | Run plain unit tests and smoke cases once. |
 | `rf fuzz` | Replay saved scalar failures and generate integer tuples. |
 | `rf invariant` | Replay saved vector failures and generate byte sequences. |
 | `rf replay` | Run saved cases only. An empty failure directory starts no processes. |
+| `rf clean` | Delete saved failures and diagnostics for configured properties. Use `--match` to narrow the selection. |
+| `rf clean --all` | Delete all regular JSON files in both record directories, including records for removed properties. Cannot be combined with `--match`. |
 
 ### Options
 
@@ -58,5 +60,7 @@ rf replay --match division
 | 0 | All selected checks passed or replay found no saved cases |
 | 1 | A test failed, timed out or terminated by signal |
 | 2 | Invalid configuration, discovery or protocol error, exhausted reject budget or inconsistent replay |
+| 130 | Runner interrupted by Ctrl-C (SIGINT) |
+| 143 | Runner stopped by SIGTERM |
 
 See [harness protocol](/reference/protocol) for the child process exit codes.

@@ -6,7 +6,7 @@ description: Install the Rust CLI and prepare a native Rattle checkout.
 
 ### Install rf
 
-From the RattleFuzz repository, use Linux, Bash and a Rust toolchain supporting edition 2024. Make sure Cargo's bin directory is on your PATH.
+From the RattleFuzz repository, use Linux, Bash and Rust 1.85 or newer. Make sure Cargo's bin directory is on your PATH.
 
 ```bash
 cargo install --locked --path .

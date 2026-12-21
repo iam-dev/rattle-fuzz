@@ -58,3 +58,25 @@ Use separate properties for independent assertions. The reducer recognizes the p
 :::
 
 A successful replay allows fresh cases on the next campaign. Add important regressions to the manifest as fixtures before a later failure replaces the record.
+
+### Inspect and clean records
+
+New records have a `state` field. A case starts as `pending`, becomes `confirmed` on reproduction and is marked `unstable` if confirmation or final replay disagrees. Replay prints the saved state alongside the new outcome. It labels older records without a state as `legacy`.
+
+Protocol errors write a separate private file under `.rf/diagnostics/`. Check its input and error before rerunning. Passing replays retain regression inputs. To delete both kinds of records for configured properties whose names contain `average`, run the following command.
+
+```bash
+rf clean --match average
+```
+
+Omitting the filter deletes both kinds of records for every property in the manifest.
+
+### Remove retired records
+
+After renaming or deleting properties, use `rf clean --all` to include their records. This deletes every regular file ending in `.json` directly inside `.rf/failures/` and `.rf/diagnostics/`. Archive any records you want to keep first. The command skips subdirectories and symbolic links and cannot be combined with `--match`.
+
+Both cleanup modes check the failure and diagnostic directories and enumerate their targets before removing any files. If either directory is a symbolic link, cleanup stops before deletion. An error during deletion itself can still leave some files in place.
+
+### Keep records out of Git
+
+New projects ignore `/.rf/` by default. In an older project, add `/.rf/` to the package’s `.gitignore`. Run `git ls-files -- .rf` to check for already tracked files. Ignore rules only apply to untracked files.

@@ -18,7 +18,7 @@ Use `npm run build` for the production site.
 
 ## Try it with Rust
 
-Use a recent Rust toolchain supporting edition 2024, Bash and Linux.
+Use Rust 1.85 or newer, Bash and Linux.
 
 ```sh
 cargo install --locked --path .
@@ -61,6 +61,7 @@ Alternatively set `harness` and `list` in rf.json to the compiled plain harness 
 | `rf fuzz -n 10000 -s 42` | Scalar properties with 10,000 accepted cases each |
 | `rf invariant` | Byte-vector properties with one fresh state per sequence |
 | `rf replay --match average` | Only saved cases for matching properties |
+| `rf clean --match average` | Delete saved records for matching configured properties |
 | `rf generate` | Refresh src/rf_generated.rt |
 
 `--match` uses substring matching. Use `-v` to see commands. The first failure stops the run. Exit 0 means success, 1 means a test failed, and 2 means configuration, protocol or stability trouble. Ignored and expected-panic unit tests are skipped. Wrappers with these annotations are rejected. IO harness dispatch is unsupported.
@@ -79,4 +80,10 @@ The CLI resolves the current hexadecimal test ID by qualified name. Campaign arg
 
 Inspect `.rf/failures/NAME.json`. The runner saves the original before confirmation. It reduces repeatable explicit failures by deleting action chunks and lowering values within bounds. A final replay must still fail. Signals and timeouts are retried without shrinking. Use a separate property per assertion since two explicit failures of the same property share an identity.
 
-Records include both inputs, protocol, qualified name, seed, schema and executable SHA-256. Replay refuses incompatible schemas and warns on binary changes. A passing replay permits new cases. A reject or changed failure is an error. There is one current record per property. Archive records separately for persistent regressions. Coverage feedback and panic minimization are deferred.
+Records include both inputs, protocol, qualified name, seed, schema and executable SHA-256. Replay refuses incompatible schemas and warns on binary changes. A passing replay permits new cases. A reject or changed failure is an error. There is one current failure record per property. Archive records separately for persistent regressions. Coverage feedback and panic minimization are deferred.
+
+### Diagnostics and cleanup
+
+Protocol errors include the input, property and seed. Inspect `.rf/diagnostics/NAME.json` for the latest error. New records are owner-only. `rf init` adds `/.rf/` to the project’s `.gitignore`. For existing projects, add that rule manually and check for already tracked records. Replay displays the saved confirmation state. Passing replays retain the saved case. Run `rf clean` to delete both kinds of records for all configured properties, or narrow it with `--match`. Use `rf clean --all` to remove every regular JSON file in the two record directories, including records for retired properties.
+
+Each harness process group has a timeout and a combined 1 MiB stdout and stderr limit. The runner forwards stderr through a bounded queue. If the reader stalls, some diagnostics may be dropped to keep timeouts and cancellation responsive. Failed smoke tests show captured stdout. Interrupting a run with Ctrl-C stops the active process group and exits with code 130. SIGTERM exits with code 143. From 0.1.1, the seed and property name jointly determine each random stream. See the [changelog](CHANGELOG.md) for compatibility details.

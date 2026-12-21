@@ -9,7 +9,16 @@ pub(super) fn digest(bin: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Pending,
+    Confirmed,
+    Unstable,
+}
+#[derive(Serialize, Deserialize)]
 struct Record {
+    #[serde(default)]
+    state: Option<State>,
     protocol: String,
     property: String,
     schema_sha256: String,
@@ -20,25 +29,81 @@ struct Record {
     outcome: Outcome,
     attempts: u32,
 }
+fn path(kind: &str, p: &Property) -> PathBuf {
+    Path::new(".rf").join(kind).join(format!("{}.json", p.name))
+}
+pub(crate) fn clean(project: &Project, opt: &Options, all: bool) -> Result<()> {
+    let root = Path::new(".rf");
+    ensure!(!root.is_symlink(), "refusing to clean a symlinked .rf");
+    let mut targets = Vec::new();
+    for kind in ["failures", "diagnostics"] {
+        let dir = root.join(kind);
+        ensure!(
+            !dir.is_symlink(),
+            "refusing to clean symlinked {}",
+            dir.display()
+        );
+        if !dir.try_exists()? {
+            continue;
+        }
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file = entry.path();
+            if !entry.file_type()?.is_file() || file.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            if !all
+                && !project.properties.iter().any(|p| {
+                    path(kind, p) == file && opt.filter.as_ref().is_none_or(|s| p.name.contains(s))
+                })
+            {
+                continue;
+            }
+            targets.push(file);
+        }
+    }
+    // Complete validation and enumeration before deleting the first record.
+    for file in targets {
+        fs::remove_file(&file)?;
+        println!("Removed {}", file.display());
+    }
+    Ok(())
+}
+fn write_private(path: PathBuf, data: &impl Serialize) -> Result<()> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let temp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(temp.as_file(), data)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
+}
 impl Test<'_> {
     fn path(&self) -> PathBuf {
-        Path::new(".rf/failures").join(format!("{}.json", self.property.name))
+        path("failures", self.property)
     }
-    fn schema(&self) -> Result<String> {
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&self.property.args)?)
-        ))
+    fn schema(&self, canonical: bool) -> Result<String> {
+        let mut args = self.property.args.clone();
+        if canonical {
+            for arg in &mut args {
+                if arg.max == Some(arg.limit()) {
+                    arg.max = None;
+                }
+            }
+        }
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&args)?)))
     }
     fn save(&self, r: &Record) -> Result<()> {
-        let path = self.path();
-        let dir = path.parent().unwrap();
-        fs::create_dir_all(dir)?;
-        let temp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(temp.as_file(), r)?;
-        temp.as_file().sync_all()?;
-        temp.persist(path)?;
-        Ok(())
+        write_private(self.path(), r)
+    }
+    pub(super) fn diagnostic(&self, input: &[u64], seed: u64, error: &anyhow::Error) -> Result<()> {
+        write_private(
+            path("diagnostics", self.property),
+            &serde_json::json!({
+                "property":self.name,"seed":seed,"input":input,"binary_sha256":self.digest,
+                "error":format!("{error:#}")
+            }),
+        )
     }
     pub(super) fn replay(&self) -> Result<bool> {
         let path = self.path();
@@ -49,7 +114,8 @@ impl Test<'_> {
         ensure!(
             record.protocol == "rf1"
                 && record.property == self.name
-                && record.schema_sha256 == self.schema()?,
+                && (record.schema_sha256 == self.schema(true)?
+                    || record.schema_sha256 == self.schema(false)?),
             "incompatible property or schema for {}",
             self.name
         );
@@ -60,13 +126,23 @@ impl Test<'_> {
             "invalid failure record"
         );
         if record.binary_sha256 != self.digest {
-            eprintln!(
+            report!(
                 "warning: binary changed from {} to {}",
-                record.binary_sha256, self.digest
+                record.binary_sha256,
+                self.digest
             )
         }
-        let result = self.launch(Some(&record.input))?;
-        println!("{} replay {:?}: {result:?}", self.name, record.input);
+        let result = self.launch_with_seed(Some(&record.input), record.seed)?;
+        let state = match record.state {
+            Some(State::Confirmed) => "confirmed",
+            Some(State::Pending) => "pending",
+            Some(State::Unstable) => "unstable",
+            None => "legacy",
+        };
+        println!(
+            "{} replay {:?}: {result:?} (saved state: {state})",
+            self.name, record.input
+        );
         match result {
             Outcome::Pass => Ok(true),
             Outcome::Reject => bail!("saved case now rejected"),
@@ -79,9 +155,10 @@ impl Test<'_> {
     }
     pub(super) fn failure(&self, x: Vec<u64>, outcome: Outcome) -> Result<bool> {
         let mut r = Record {
+            state: Some(State::Pending),
             protocol: "rf1".into(),
             property: self.name.clone(),
-            schema_sha256: self.schema()?,
+            schema_sha256: self.schema(true)?,
             binary_sha256: self.digest.into(),
             seed: self.opt.seed,
             original: x.clone(),
@@ -90,15 +167,18 @@ impl Test<'_> {
             attempts: 0,
         };
         self.save(&r)?;
-        eprintln!(
+        report!(
             "{}: {outcome:?} {x:?}, saved to {}",
             self.name,
             self.path().display()
         );
-        ensure!(
-            self.launch(Some(&x))? == outcome,
-            "unstable failure, original retained"
-        );
+        if self.launch(Some(&x))? != outcome {
+            r.state = Some(State::Unstable);
+            self.save(&r)?;
+            bail!("unstable failure, original retained")
+        }
+        r.state = Some(State::Confirmed);
+        self.save(&r)?;
         if outcome != Outcome::Fail {
             return Ok(false);
         }
@@ -120,15 +200,18 @@ impl Test<'_> {
                 None => break,
             }
         }
-        ensure!(
-            self.launch(Some(&best))? == outcome,
-            "unstable reduction, original retained"
-        );
+        if self.launch(Some(&best))? != outcome {
+            r.state = Some(State::Unstable);
+            self.save(&r)?;
+            bail!("unstable reduction, original retained")
+        }
         r.input = best;
         self.save(&r)?;
-        eprintln!(
+        report!(
             "{} reduced to {:?} in {} attempts",
-            self.name, r.input, r.attempts
+            self.name,
+            r.input,
+            r.attempts
         );
         Ok(false)
     }

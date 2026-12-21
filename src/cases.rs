@@ -1,6 +1,7 @@
 use crate::project::Property;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use sha2::{Digest, Sha256};
 fn number(r: &mut impl Rng, lo: u64, hi: u64) -> u64 {
     match r.random_range(0..10) {
         0 => lo,
@@ -11,7 +12,12 @@ fn number(r: &mut impl Rng, lo: u64, hi: u64) -> u64 {
     }
 }
 pub fn stream(p: &Property, seed: u64) -> impl Iterator<Item = Vec<u64>> + '_ {
-    let mut r = ChaCha8Rng::seed_from_u64(seed);
+    let key = Sha256::new()
+        .chain_update(b"rf-v1")
+        .chain_update(seed.to_le_bytes())
+        .chain_update(p.name.as_bytes())
+        .finalize();
+    let mut r = ChaCha8Rng::from_seed(key.into());
     p.fixtures
         .iter()
         .cloned()
@@ -62,4 +68,34 @@ pub fn smaller<'a>(p: &'a Property, x: &'a [u64]) -> impl Iterator<Item = Vec<u6
             })
     });
     chunks.chain(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(name: &str) -> Property {
+        serde_json::from_value(serde_json::json!({"name":name,"args":[{"type":"u64","min":9}],"smoke":[9],"fixtures":[[42]]})).unwrap()
+    }
+    #[test]
+    fn distinct_stable_streams() {
+        let draw = |name| stream(&sample(name), 98).take(16).collect::<Vec<_>>();
+        let a = draw("first");
+        assert_eq!(a[0], vec![42]);
+        assert_eq!(a, draw("first"));
+        assert_ne!(a, draw("second"));
+    }
+    #[test]
+    fn values_and_reductions_stay_in_bounds() {
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        let p = sample("wide");
+        for _ in 0..100 {
+            assert_eq!(number(&mut rng, u64::MAX, u64::MAX), u64::MAX);
+            let v = number(&mut rng, 9, u64::MAX);
+            assert!(v >= 9);
+            for candidate in smaller(&p, &[v]) {
+                assert!(candidate[0] < v && p.valid(&candidate))
+            }
+        }
+        assert!(smaller(&p, &[9]).next().is_none());
+    }
 }

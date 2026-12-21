@@ -1,19 +1,19 @@
+mod capture;
 mod replay;
 use crate::{
     Action, Options, cases,
     project::{Project, Property},
 };
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use replay::clean;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{Read, Seek},
     os::unix::process::ExitStatusExt,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-use wait_timeout::ChildExt;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
 enum Outcome {
@@ -44,17 +44,20 @@ fn invoke(
         command.arg("rf1").args(xs.iter().map(u64::to_string));
     }
     if opt.verbose {
-        eprintln!("{command:?}")
+        report!("{command:?}")
     }
-    // A file keeps a noisy child from blocking on a full pipe.
-    let mut output = tempfile::tempfile()?;
-    let mut child = command
-        .stdout(output.try_clone()?)
-        .spawn()
-        .context("launch harness")?;
-    let Some(status) = child.wait_timeout(Duration::from_millis(opt.timeout_ms))? else {
-        let _ = child.kill();
-        child.wait()?;
+    let (status, data) = capture::run(
+        &mut command,
+        Duration::from_millis(opt.timeout_ms),
+        &opt.signal,
+    )?;
+    if input.is_none()
+        && !data.is_empty()
+        && (opt.verbose || status.and_then(|s| s.code()) != Some(50))
+    {
+        report!("{}", String::from_utf8_lossy(&data));
+    }
+    let Some(status) = status else {
         return Ok(Outcome::Timeout);
     };
     if let Some(signal) = status.signal() {
@@ -71,13 +74,6 @@ fn invoke(
             _ => bail!("unexpected smoke exit {code}"),
         };
     }
-    ensure!(
-        output.metadata()?.len() <= 1048576,
-        "protocol: output exceeds 1 MiB"
-    );
-    output.rewind()?;
-    let mut data = Vec::new();
-    output.read_to_end(&mut data)?;
     let mut replies = data
         .split_inclusive(|&b| b == b'\n')
         .filter(|l| l.starts_with(b"RF1 "));
@@ -104,7 +100,22 @@ fn invoke(
 }
 impl Test<'_> {
     fn launch(&self, input: Option<&[u64]>) -> Result<Outcome> {
-        invoke(self.opt, self.bin, self.id, &self.property.name, input)
+        self.launch_with_seed(input, self.opt.seed)
+    }
+    fn launch_with_seed(&self, input: Option<&[u64]>, seed: u64) -> Result<Outcome> {
+        invoke(self.opt, self.bin, self.id, &self.property.name, input).map_err(|error| {
+            if self.opt.signal.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                return error;
+            }
+            if let Some(xs) = input {
+                if let Err(save_error) = self.diagnostic(xs, seed, &error) {
+                    report!("unable to save diagnostic: {save_error:#}");
+                }
+                error.context(format!("{} seed {} input {xs:?}", self.name, seed))
+            } else {
+                error.context(self.name.clone())
+            }
+        })
     }
     fn campaign(&self) -> Result<bool> {
         let p = self.property;
