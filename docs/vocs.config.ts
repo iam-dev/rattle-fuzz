@@ -4,6 +4,8 @@ export default defineConfig({
   title: "RattleFuzz",
   description: "Test Rattle programs with reproducible inputs and small counterexamples.",
   rootDir: ".",
+  renderStrategy: "full-static",
+  basePath: process.env.PAGES_BASE_PATH || "/",
   accentColor: "light-dark(#ad5407, #ffbd52)",
   topNav: [
     { text: "Docs", link: "/introduction/getting-started" },
