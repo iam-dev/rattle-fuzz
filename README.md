@@ -12,7 +12,9 @@ Forge-inspired property testing for [Anthropic's Rattle](https://github.com/anth
 
 Find concrete failures, reduce them to small counterexamples, and replay them after a fix — before investing in a formal proof.
 
-> **Experimental status:** the CLI and portable Rust demo have automated tests. Native Rattle compilation and proof validation have not yet been verified. This is an independent research-stage tool, not an official Anthropic or Foundry project.
+> **Native stress test** — [RattleFuzz v0.1.1](https://github.com/iam-dev/rattle-fuzz/releases/tag/v0.1.1) passed **1,000,000 accepted cases with zero failures** across three starter properties. [See the results and reproduce the run](#million-case-stress-test).
+
+> **Experimental status** — Passing cases do not establish formal correctness. This is an independent research-stage tool, not an official Anthropic or Foundry project.
 
 [Try the demo](#quick-start) · [Getting started](docs/src/pages/introduction/getting-started.md) · [CLI reference](docs/src/pages/reference/rf.md)
 
@@ -58,11 +60,9 @@ To install `rf` on your PATH:
 cargo install --locked --path .
 ```
 
-For a native Rattle package, see the [installation guide](docs/src/pages/introduction/installation.md) and [Getting started](docs/src/pages/introduction/getting-started.md). The native workflow is documented but remains unverified.
+For a native Rattle package, see the [installation guide](docs/src/pages/introduction/installation.md) and [Getting started](docs/src/pages/introduction/getting-started.md).
 
 ## Write a property
-
-The following shows the intended native Rattle workflow. Native compilation has not yet been verified.
 
 Suppose you want to test a function that calculates the midpoint of two bytes. A property compares its result with a reference calculation using wider integers to avoid overflow.
 
@@ -187,6 +187,50 @@ See [invariant testing](docs/src/pages/testing/invariant-testing.md).
 
 Use `--match` to select tests, `-n` to set the number of accepted cases per property, and `-s` to choose a seed. See the [complete CLI reference](docs/src/pages/reference/rf.md) for all options.
 
+## Native validation
+
+We ran the native harness on x86-64 Linux with Bazel 9.3.1 and [Rattle at `3237c1496`](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56). The compiler bootstrap produced identical stage 4 and 5 binaries. The trial runs Bazel with `--define checked=off` to check dependencies locally instead of importing release proof results.
+
+The starter passed 10,000 accepted cases per property at seed `2026`. To check that the runner could detect a regression, we also introduced a rounding error. RattleFuzz found `[255, 255]`, reduced it to `[1, 1]` in seven attempts and replayed the smaller case successfully after the fix.
+
+### Million-case stress test
+
+We ran three native campaigns in parallel with seed `1000000`. Each campaign used its own property-specific input stream.
+
+| Property | Accepted | Discarded | Failures |
+| --- | ---: | ---: | ---: |
+| Average | 333,333 | 0 | 0 |
+| Division | 333,333 | 37,076 | 0 |
+| Stack | 333,334 | 0 | 0 |
+| **Total** | **1,000,000** | **37,076** | **0** |
+
+### Reproduce the stress run
+
+Follow the [native installation guide](docs/src/pages/introduction/installation.md), then run `./native.sh --runs 256 --seed 42` from this checkout. Change into the trial directory it prints and run these commands with the installed `rf` binary.
+
+```sh
+rf --match average  -n 333333 -s 1000000 --max-rejects 100000
+rf --match division -n 333333 -s 1000000 --max-rejects 100000
+rf --match stack    -n 333334 -s 1000000 --max-rejects 100000
+```
+
+The division property discards zero divisors. Discards, smoke tests and saved replays do not count toward the million accepted cases. Generated inputs can repeat.
+
+### Test an upstream library
+
+[The chunks example](examples/chunks) calls Rattle's parallel `number_rows` implementation. It compares each pixel at index `i` with `i / width` for slices of 0–32 pixels and widths of 1–32. Fixtures cover empty slices, single-pixel rows and a short final row. The native Bazel test passed, followed by 10,000 accepted cases at seed `2026` with no failures or discards.
+
+```sh
+cargo build --locked --release
+./examples/chunks/run.sh --runs 10000 --seed 2026
+```
+
+### Native CI
+
+The [native workflow](.github/workflows/native.yml) runs the starter and upstream example on a dedicated, isolated x86-64 Linux runner labeled `rattle`. Provide AVX2, 32 GiB of RAM, Rustup with a default Rust toolchain, GCC, GNU tools, Python 3 and Bazel 9.3.1. The first run bootstraps the compiler. Subsequent runs reuse the compiler and Bazel cache under `~/.cache/rattle-fuzz/<revision>/`. Reserve that cache for trusted builds.
+
+Run **Native Rattle** manually on `main`, or set the repository variable `RF_NATIVE_CI=true` to run it on relevant pushes to `main`. Pull requests use the portable suite and docs build.
+
 ## Current status and limitations
 
 RattleFuzz is an experimental tool. Use it only with trusted code and harnesses.
@@ -194,7 +238,7 @@ RattleFuzz is an experimental tool. Use it only with trusted code and harnesses.
 | Area | Status |
 | --- | --- |
 | Portable Rust demo and automated CLI tests | Implemented and tested by the project |
-| Native Rattle compilation and proof validation | Not yet verified |
+| Native Rattle integration | Starter compiled and passed on Linux x86-64 with Rattle `3237c1496` |
 | Input types | `u8`, `u16`, `u32`, `u64`, bounded `Vec<u8>` |
 | Fuzzing strategy | Seeded generation and fixtures; no coverage-guided fuzzing |
 | Shrinking | Repeatable explicit property failures; not signal-only failures or timeouts |
