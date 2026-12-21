@@ -1,0 +1,57 @@
+name: Native Rattle
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'templates/**'
+      - 'tests/**'
+      - 'examples/chunks/**'
+      - 'Cargo.*'
+      - 'native.sh'
+      - '.github/workflows/native.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-rattle
+  cancel-in-progress: false
+
+jobs:
+  native:
+    # Only trusted main builds may use the dedicated runner and its local cache.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.RF_NATIVE_CI == 'true')
+    runs-on: [self-hosted, linux, x64, rattle]
+    timeout-minutes: 720
+    env:
+      RATTLE_ROOT: ${{ github.workspace }}/rattle-upstream
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: anthropics/rattle
+          ref: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          path: rattle-upstream
+          persist-credentials: false
+      - name: Prepare compiler and persistent Bazel cache
+        run: |
+          cd "$RATTLE_ROOT/rattle"
+          cache="$HOME/.cache/rattle-fuzz/$(git rev-parse HEAD)"
+          mkdir -p "$cache" build
+          if [[ ! -x "$cache/rattle" ]]; then
+            (cd ../antt && rustup target add x86_64-unknown-linux-musl)
+            ./bootstrap.sh
+            install -m 755 build/rattle "$cache/rattle.tmp"
+            mv "$cache/rattle.tmp" "$cache/rattle"
+          else
+            install -m 755 "$cache/rattle" build/rattle
+          fi
+          echo "RF_BAZEL_CACHE=$cache/bazel" >> "$GITHUB_ENV"
+      - name: Test protocol, campaigns, shrinking and replay
+        run: ./native.sh --runs 256 --seed 42
+      - name: Test upstream parallel row numbering
+        run: ./examples/chunks/run.sh --runs 1000 --seed 2026

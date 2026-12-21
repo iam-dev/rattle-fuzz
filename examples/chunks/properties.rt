@@ -1,0 +1,15 @@
+pub fn rows(count: u8, width: u8) -> Option<bool> {
+    let width = width as usize;
+    if width == 0 { return None; }
+    let mut pixels = Vec::new();
+    for _ in 0..count {
+        pixels.push(255usize);
+    }
+    chunks::number_rows(&mut pixels, width);
+    for i in 0..count as usize {
+        if pixels[i] != i / width {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
