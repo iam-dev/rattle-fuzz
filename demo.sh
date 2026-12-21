@@ -35,6 +35,6 @@ fn main() {
 }
 RS
 } >host.rs
-rustc --edition 2024 -A unused_comparisons host.rs -o demo_test_harness
+rustc --edition 2024 -D unused_comparisons host.rs -o demo_test_harness
 bash "$root/tests/protocol.sh"
 "$RF" "$@"

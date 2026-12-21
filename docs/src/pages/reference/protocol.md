@@ -42,3 +42,7 @@ Smoke mode uses exits 50 and 51 directly. Exit 52 means the harness lacks the ID
 - **Missing acknowledgment** — Check marker, arity, decimal syntax, bounds and depth. Generated wrappers reject invalid arguments before calling a property.
 - **Duplicate acknowledgment** — Reserve lines beginning with `RF1 ` for the wrapper.
 - **Unknown test ID** — Rebuild and refresh both paths in [rf.json](/reference/configuration). The runner supports plain tests only.
+
+### Resource limits
+
+The runner drains both output streams while the harness runs. The combined limit is 1 MiB. Exceeding it stops the process group with a runner error. A timeout also stops the group. Failed smoke tests print captured stdout. Use `-v` to see stdout from passing smoke tests.

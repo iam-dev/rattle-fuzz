@@ -22,6 +22,7 @@ Without a command, `rf` runs unit and smoke tests, saved cases, then fresh campa
 | `rf fuzz` | Replay saved scalar failures and generate integer tuples. |
 | `rf invariant` | Replay saved vector failures and generate byte sequences. |
 | `rf replay` | Run saved cases only. An empty failure directory starts no processes. |
+| `rf clean` | Delete saved failures and diagnostics for configured properties. Use `--match` to narrow the selection. |
 
 ### Options
 

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashSet, fs, io::Write, path::PathBuf};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +21,7 @@ pub struct Property {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub struct Arg {
     #[serde(rename = "type")]
     pub ty: String,
@@ -32,7 +34,7 @@ impl Arg {
     pub fn max(&self) -> u64 {
         self.max.unwrap_or_else(|| self.limit())
     }
-    fn limit(&self) -> u64 {
+    pub fn limit(&self) -> u64 {
         match self.ty.as_str() {
             "u8" | "Vec<u8>" => 255,
             "u16" => 65535,
@@ -43,7 +45,10 @@ impl Arg {
     }
 }
 fn ident(s: &str) -> bool {
-    s.starts_with(|c: char| c.is_ascii_alphabetic())
+    // Reserved by the pinned Rattle lexer (compiler/syntax/src/keyword.rt).
+    const RESERVED: &str = "as break continue else ensures false fn if let loop mut pub requires return true use while Self abstract async await become box const crate do dyn enum extern final for gen ghost impl in macro match mod move override priv ref self static struct super trait try type typeof unsafe unsized virtual where yield";
+    !RESERVED.split_whitespace().any(|kw| kw == s)
+        && s.starts_with(|c: char| c.is_ascii_alphabetic())
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 impl Property {
@@ -100,10 +105,15 @@ impl Property {
             for (i, a) in self.args.iter().enumerate() {
                 let ty = &a.ty;
                 parse += &format!(
-                    "    let word = match words.next() {{ Some(w) => w, None => return 1 }};\n    let x{i} = match word.parse::<{ty}>() {{ Ok(x) => x, Err(_) => return 1 }};\n    if x{i}.to_string() != word || x{i} < {} || x{i} > {} {{ return 1; }}\n",
-                    a.min,
-                    a.max()
+                    "    let word = match words.next() {{ Some(w) => w, None => return 1 }};\n    let x{i} = match word.parse::<{ty}>() {{ Ok(x) => x, Err(_) => return 1 }};\n    if x{i}.to_string() != word"
                 );
+                if a.min > 0 {
+                    parse += &format!(" || x{i} < {}", a.min);
+                }
+                if a.max() < a.limit() {
+                    parse += &format!(" || x{i} > {}", a.max());
+                }
+                parse += " { return 1; }\n";
                 params.push(format!("x{i}"));
             }
             parse += "    if words.next().is_some() { return 1; }\n";
@@ -167,6 +177,13 @@ impl Project {
         }
         let mut file = tempfile::NamedTempFile::new_in("src")?;
         file.write_all(text.as_bytes())?;
+        let source = ["src/lib.rt", "src/main.rt", GENERATED]
+            .into_iter()
+            .find(|f| std::path::Path::new(f).is_file())
+            .unwrap_or("rf.json");
+        let mode = fs::metadata(source)?.permissions().mode() & 0o666;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
         file.persist(GENERATED)?;
         Ok(())
     }

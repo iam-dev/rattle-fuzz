@@ -238,3 +238,146 @@ fn validate_unit_annotations() {
         run(p, &["test"], code);
     }
 }
+#[test]
+fn source_policy() {
+    let d = init();
+    let p = d.path();
+    let generated = p.join("src/rf_generated.rt");
+    fs::set_permissions(p.join("src/lib.rt"), fs::Permissions::from_mode(0o640)).unwrap();
+    run(p, &["generate"], 0);
+    assert_eq!(
+        generated.metadata().unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let text = fs::read_to_string(generated).unwrap();
+    assert!(!text.contains("x0 < 0") && !text.contains("x1 > 255"));
+    let path = p.join("rf.json");
+    let mut m = read(&path);
+    for kw in ["fn", "match", "requires", "ghost", "Self", "gen"] {
+        m["properties"][0]["name"] = json!(kw);
+        fs::write(&path, m.to_string()).unwrap();
+        run(p, &["generate"], 2);
+    }
+}
+#[test]
+fn diagnostic() {
+    let d = setup("missing");
+    let p = d.path();
+    let out = run(p, &["fuzz", "-s", "87"], 2);
+    for field in ["average", "255, 255", "87", "protocol"] {
+        assert!(out.contains(field), "{out}")
+    }
+    let diag = read(&p.join(".rf/diagnostics/average.json"));
+    assert_eq!(diag["seed"], 87);
+    assert_eq!(diag["input"], json!([255, 255]));
+    assert!(!record(p, "average").exists());
+}
+#[test]
+fn replay_equivalent_and_clean() {
+    let d = setup("buggy");
+    let p = d.path();
+    run(p, &["fuzz", "--shrink-limit", "0"], 1);
+    let r = record(p, "average");
+    assert_eq!(read(&r)["attempts"], 0);
+    assert_eq!(r.metadata().unwrap().permissions().mode() & 0o077, 0);
+    let path = p.join("rf.json");
+    let mut m = read(&path);
+    m["properties"][0]["args"][0]["max"] = json!(255);
+    fs::write(&path, m.to_string()).unwrap();
+    fs::write(p.join("mode"), "ok").unwrap();
+    run(p, &["replay"], 0);
+    assert!(r.exists());
+    run(p, &["clean", "--match", "stack"], 0);
+    assert!(r.exists());
+    run(p, &["clean", "--match", "average"], 0);
+    assert!(!r.exists());
+}
+#[test]
+fn unstable_marked() {
+    let d = setup("unstable");
+    let p = d.path();
+    run(p, &["fuzz"], 2);
+    assert_eq!(read(&record(p, "average"))["state"], "unstable");
+}
+fn script(p: &Path, body: &str) {
+    fs::write(
+        p.join("demo_test_harness"),
+        format!("#!/bin/bash\n{body}\n"),
+    )
+    .unwrap()
+}
+#[test]
+fn smoke_output() {
+    let d = setup("ok");
+    let p = d.path();
+    script(p, "echo smoke_detail; exit 51");
+    assert!(run(p, &["test"], 1).contains("smoke_detail"));
+}
+#[test]
+fn output_limit() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        "head -c 1100000 /dev/zero; sleep .3; touch escaped; exit 50",
+    );
+    assert!(run(p, &["fuzz"], 2).contains("1 MiB"));
+    assert!(!p.join("escaped").exists());
+}
+#[test]
+fn group_timeout() {
+    let d = setup("ok");
+    let p = d.path();
+    script(p, "(sleep .5; touch escaped) >/dev/null 2>&1 & wait");
+    run(p, &["fuzz", "--timeout-ms", "100"], 1);
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert!(!p.join("escaped").exists());
+}
+#[test]
+fn shrink_skips_reject_and_timeout() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        r#"
+if [[ $3 == 0 ]]; then echo "RF1 average reject"; exit 50; fi
+if [[ $3 == 1 ]]; then sleep .5; fi
+echo "RF1 average fail"; exit 51"#,
+    );
+    run(
+        p,
+        &["fuzz", "--timeout-ms", "100", "--shrink-limit", "2"],
+        1,
+    );
+    let f = read(&record(p, "average"));
+    assert_eq!(f["attempts"], 2);
+    assert_eq!(f["input"], json!([255, 255]));
+}
+#[test]
+fn review_group_on_signal() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        "(sleep .4; touch escaped) >/dev/null 2>&1 & kill -TERM $$",
+    );
+    run(p, &["fuzz"], 1);
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert!(!p.join("escaped").exists());
+}
+#[test]
+fn review_binary_project() {
+    let d = init();
+    let p = d.path();
+    fs::rename(p.join("src/lib.rt"), p.join("src/main.rt")).unwrap();
+    run(p, &["generate"], 0);
+}
+#[test]
+fn review_replay_seed() {
+    let d = setup("buggy");
+    let p = d.path();
+    run(p, &["fuzz", "-s", "87"], 1);
+    fs::write(p.join("mode"), "missing").unwrap();
+    run(p, &["replay"], 2);
+    assert_eq!(read(&p.join(".rf/diagnostics/average.json"))["seed"], 87);
+}

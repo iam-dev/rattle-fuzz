@@ -10,7 +10,7 @@ A fuzz test runs a property with many input tuples. In the native starter, check
 rf fuzz --match average -n 10000 -s 42
 ```
 
-The runner tries configured fixtures first. It then samples uniformly and also picks endpoints and values one step from each endpoint. Each property gets its own seeded stream, so filtering other properties leaves its inputs unchanged.
+The runner tries configured fixtures first. It then samples uniformly and also picks endpoints and values one step from each endpoint. Starting with 0.1.1, SHA-256 combines the seed and property name to initialize each ChaCha8 stream, so filtering other properties leaves its inputs unchanged.
 
 ### Choose fixtures
 

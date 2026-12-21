@@ -19,6 +19,8 @@ enum Action {
     Invariant,
     /// Only run saved counterexamples
     Replay,
+    /// Remove saved failures and diagnostics for selected properties
+    Clean,
 }
 #[derive(Parser)]
 #[command(
@@ -59,6 +61,10 @@ fn execute(opt: Options) -> Result<bool> {
     let project = project::Project::load()?;
     if opt.action == Some(Action::Generate) {
         project.generate()?;
+        return Ok(true);
+    }
+    if opt.action == Some(Action::Clean) {
+        runner::clean(&project, &opt)?;
         return Ok(true);
     }
     runner::run(&project, &opt)

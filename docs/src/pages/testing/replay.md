@@ -58,3 +58,15 @@ Use separate properties for independent assertions. The reducer recognizes the p
 :::
 
 A successful replay allows fresh cases on the next campaign. Add important regressions to the manifest as fixtures before a later failure replaces the record.
+
+### Inspect and clean records
+
+New records have a `state` field. A case starts as `pending`, becomes `confirmed` on reproduction and is marked `unstable` if confirmation or final replay disagrees. Older records can lack this field.
+
+Protocol errors write a separate private file under `.rf/diagnostics/`. Check its input and error before rerunning. Passing replays retain regression inputs. To delete both kinds of records for configured properties whose names contain `average`, run the following command.
+
+```bash
+rf clean --match average
+```
+
+Omitting the filter deletes both kinds of records for every property in the manifest.
