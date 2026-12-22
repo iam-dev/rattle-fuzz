@@ -715,3 +715,171 @@ echo 'RF1 average fail'; exit 51"#,
     assert_eq!(saved["input"], saved["original"]);
     assert_eq!(saved["state"], "confirmed");
 }
+
+fn build_config(p: &Path, cmd: Value) {
+    let path = p.join("rf.json");
+    let mut m = read(&path);
+    m["build"] = cmd;
+    fs::write(path, m.to_string()).unwrap();
+}
+
+#[test]
+fn build_once_before_discovery_and_never_for_housekeeping() {
+    let d = setup("ok");
+    let p = d.path();
+    fs::remove_file(p.join("test-list")).unwrap();
+    fs::write(p.join("list.in"), LIST).unwrap();
+    fs::write(
+        p.join("compile.sh"),
+        r#"set -eu
+test "$1" = 'file with spaces; echo danger'
+echo built >>builds
+cp list.in test-list
+"#,
+    )
+    .unwrap();
+    build_config(
+        p,
+        json!(["bash", "compile.sh", "file with spaces; echo danger"]),
+    );
+    run(p, &["generate"], 0);
+    run(p, &["clean"], 0);
+    assert!(!p.join("builds").exists());
+    for args in [
+        &["-n", "1"][..],
+        &["test"],
+        &["fuzz", "-n", "1"],
+        &["invariant", "-n", "1"],
+        &["replay"],
+    ] {
+        run(p, args, 0);
+    }
+    assert_eq!(
+        fs::read_to_string(p.join("builds")).unwrap(),
+        "built\n".repeat(5)
+    );
+}
+
+#[test]
+fn build_failure_never_uses_old_harness() {
+    let d = setup("ok");
+    let p = d.path();
+    assert!(run(p, &["test"], 0).contains("freshness"));
+    fs::remove_file(p.join("calls")).unwrap();
+    for cmd in [
+        json!([]),
+        json!([""]),
+        json!("exit 0"),
+        Value::Null,
+        json!(["./missing"]),
+        json!(["bash", "-c", "exit 9"]),
+    ] {
+        build_config(p, cmd);
+        assert!(run(p, &["test"], 2).contains("build"));
+        assert!(!p.join("calls").exists());
+    }
+}
+
+#[test]
+fn panic_shrink_matches_site_and_signal_and_replay() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        r#"ulimit -c 0
+line=42
+if (( $3 < 100 )) || [[ -e changed ]]; then line=99; fi
+echo "panicked at src/lib.rt:$line:7:" >&2
+echo "bad value $3" >&2
+if (( $3 >= 100 && $3 < 120 )); then kill -ABRT $$; fi
+kill -ILL $$"#,
+    );
+    run(p, &["fuzz", "--match", "average"], 1);
+    let r = read(&record(p, "average"));
+    assert_eq!(r["input"], json!([120, 0]));
+    assert!(r["outcome"].to_string().contains("src/lib.rt:42:7"));
+    run(p, &["replay"], 1);
+    fs::write(p.join("changed"), "").unwrap();
+    assert!(run(p, &["replay"], 2).contains("different failure"));
+}
+
+#[test]
+fn panic_without_location_needs_distinctive_message() {
+    for (message, expected) in [
+        ("panicked: count exceeded $3", json!([100, 0])),
+        ("panicked: 123", json!([255, 255])),
+        ("panicked: Box<dyn Any>", json!([255, 255])),
+        ("plain debug", json!([255, 255])),
+    ] {
+        let d = setup("ok");
+        let p = d.path();
+        script(
+            p,
+            &format!(
+                r#"ulimit -c 0
+if (( $3 < 100 )); then echo 'RF1 average pass'; exit 50; fi
+echo "{message}" >&2
+kill -ILL $$"#
+            ),
+        );
+        run(p, &["fuzz", "--match", "average"], 1);
+        assert_eq!(read(&record(p, "average"))["input"], expected, "{message}");
+    }
+}
+
+#[test]
+fn build_interrupt_stops_group_before_discovery() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::{thread::sleep, time::Duration};
+    let d = setup("ok");
+    let p = d.path();
+    build_config(
+        p,
+        json!(["bash", "-c", "(sleep .7; touch late) & touch ready; wait"]),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .current_dir(p)
+        .arg("test")
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if p.join("ready").exists() {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(p.join("ready").exists());
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    sleep(Duration::from_millis(800));
+    assert!(!p.join("late").exists() && !p.join("calls").exists());
+}
+
+#[test]
+fn old_signal_record_replays_against_fingerprinted_panic() {
+    let d = setup("ok");
+    let p = d.path();
+    script(p, "ulimit -c 0; kill -ILL $$");
+    run(p, &["fuzz", "--match", "average"], 1);
+    let r = read(&record(p, "average"));
+    assert_eq!(r["outcome"], json!({"Signal":4}));
+    assert_eq!(r["attempts"], 0);
+    script(
+        p,
+        "ulimit -c 0; echo 'panicked at src/p.rt:7:1:' >&2; kill -ILL $$",
+    );
+    run(p, &["replay"], 1);
+    assert_eq!(read(&record(p, "average")), r);
+}
+
+#[test]
+fn ambiguous_panic_headers_do_not_shrink() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        "ulimit -c 0; echo 'panicked at a.rt:3:4:' >&2; echo 'panicked at b.rt:2:1:' >&2; kill -ILL $$",
+    );
+    run(p, &["fuzz", "--match", "average"], 1);
+    assert_eq!(read(&record(p, "average"))["attempts"], 0);
+}

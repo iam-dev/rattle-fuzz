@@ -32,6 +32,7 @@ fn collect(
     child: &mut Child,
     timeout: Duration,
     out: &mut Vec<u8>,
+    err: &mut Vec<u8>,
     signal: &AtomicUsize,
 ) -> Result<bool> {
     let start = Instant::now();
@@ -95,6 +96,7 @@ fn collect(
             ensure!(n <= remaining, "harness output exceeds 1 MiB");
             remaining -= n;
             if *is_stderr {
+                err.extend_from_slice(&buf[..n]);
                 crate::diagnostics::forward(&buf[..n])
             } else {
                 out.extend_from_slice(&buf[..n]);
@@ -110,11 +112,42 @@ fn stop_group(pid: Pid) -> Result<()> {
     }
 }
 
+// Builds inherit the terminal streams and have no per-case deadline.
+// Observe the group leader before reaping so cancellation cannot hit a reused PID.
+pub(super) fn build(argv: &[String], signal: &AtomicUsize) -> Result<()> {
+    interrupted(signal)?;
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .context("launch build")?;
+    let pid = Pid::from_child(&child);
+    let result = loop {
+        if let Err(e) = interrupted(signal) {
+            break Err(e);
+        }
+        match exited(pid) {
+            Ok(true) => break Ok(()),
+            Ok(false) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => break Err(e),
+        }
+    };
+    if result.is_err() && stop_group(pid).is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    result?;
+    interrupted(signal)?;
+    ensure!(status.success(), "build failed: {status}");
+    Ok(())
+}
+
 pub(super) fn run(
     command: &mut Command,
     timeout: Duration,
     signal: &AtomicUsize,
-) -> Result<(Option<ExitStatus>, Vec<u8>)> {
+) -> Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
     interrupted(signal)?;
     let mut child = command
         .process_group(0)
@@ -123,7 +156,8 @@ pub(super) fn run(
         .spawn()
         .context("launch harness")?;
     let mut out = Vec::new();
-    let finished = collect(&mut child, timeout, &mut out, signal);
+    let mut err = Vec::new();
+    let finished = collect(&mut child, timeout, &mut out, &mut err, signal);
     // Always reap the leader, including on cancellation and read errors.
     let cleanup = if matches!(finished, Ok(true)) {
         Ok(())
@@ -136,5 +170,5 @@ pub(super) fn run(
     let status = child.wait()?;
     cleanup?;
     interrupted(signal)?;
-    Ok((finished?.then_some(status), out))
+    Ok((finished?.then_some(status), out, err))
 }

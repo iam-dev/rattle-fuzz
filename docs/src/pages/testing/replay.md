@@ -51,7 +51,7 @@ A changed binary produces a warning with both digests. The runner resolves the n
 
 Each property has one file under `.rf/failures/`. It includes the original and reduced inputs, seed, outcome, attempts, protocol, qualified name and SHA-256 digests of the schema and binary.
 
-The runner saves before confirming. Only repeatable explicit failures are reduced. Signals and timeouts are retried without shrinking. The reducer tries the minimum and its neighbor, then bisects the remaining range. This works best for threshold failures. It does not guarantee a global minimum.
+The runner saves before confirming. Repeatable explicit failures and identifiable panics can shrink. Timeouts and signals without a reliable panic fingerprint keep the original input. The reducer tries the minimum and its neighbor, then bisects the remaining range. This works best for threshold failures. It does not guarantee a global minimum.
 
 Each smaller failure must repeat before the runner saves it. If a candidate is unstable or produces a protocol error, reduction stops with exit 1 and the last confirmed input stays on disk. Check the diagnostic before resuming. The shrink limit counts candidate attempts, excluding confirmation runs.
 
@@ -60,6 +60,12 @@ Use separate properties for independent assertions. The reducer recognizes the p
 :::
 
 A successful replay allows fresh cases on the next campaign. Add important regressions to the manifest as fixtures before a later failure replaces the record.
+
+### Panic fingerprints
+
+For a process terminated by a signal, the runner looks for one native panic header on stderr. A smaller input must reproduce the same signal and `file:line:column`. When the hook prints only `panicked: message`, the runner replaces each run of ASCII digits with a single marker and hashes the result. Numeric-only, very short, generic boxed payloads and ambiguous headers do not qualify. The shared 1 MiB output limit still applies.
+
+A fingerprint is a heuristic. Different failures can share a location or normalized message. Moving a panic site may cause replay to report a different failure. Older signal-only records replay using their original signal.
 
 ### Inspect and clean records
 

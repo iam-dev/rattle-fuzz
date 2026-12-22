@@ -35,7 +35,7 @@ The workflow takes inspiration from Foundry's fuzz and invariant testing. Rattle
 | **Property-based fuzz testing** | Generate unsigned integer inputs, including boundary values. |
 | **Stateful invariant testing** | Explore sequences of operations and check properties as state changes. |
 | **Deterministic generation** | Reproduce generated cases with the same seed, property configuration and compatible CLI version. |
-| **Automatic shrinking** | Reduce a repeatable, explicit property failure to a smaller input or sequence. |
+| **Automatic shrinking** | Reduce repeatable explicit failures and fingerprinted panics to smaller inputs or sequences. |
 | **Failure replay** | Save a counterexample locally, then rerun it against a rebuilt harness. |
 | **Unit and smoke tests** | Run ordinary tests alongside known inputs and generated campaigns. |
 
@@ -105,7 +105,7 @@ bazel test //tools/my_demo:demo_test
 rf fuzz --match average -n 1000 -s 42
 ```
 
-**Upgrading to v0.1.2** — Run `rf generate` and rebuild your harness and test list once. The runner compares generated source with the manifest, then asks each selected wrapper for its fingerprint. This catches a stale smoke case even when you regenerated the file but forgot to rebuild. Edits to the property body still require a rebuild. The fingerprint covers the wrapper only.
+**Upgrading to v0.1.2** — Run `rf generate` and rebuild your harness and test list once. The runner compares generated source with the manifest, then asks each selected wrapper for its fingerprint. This catches a stale smoke case even when you regenerated the file but forgot to rebuild. The fingerprint covers the wrapper only. To rebuild after source or dependency edits, add an optional top-level field to a trusted `rf.json`, for example `"build": ["bazel", "test", "//tools/my_demo:demo_test"]`. The command runs once before discovery. Without it, `rf` warns that it cannot confirm source freshness. See [build configuration](docs/src/pages/reference/configuration.md#automatic-builds).
 
 After any saved counterexample passes, RattleFuzz tries the fixtures, then generates more inputs until it has accepted 1,000 cases or encounters a failure or error.
 
@@ -245,7 +245,7 @@ RattleFuzz is an experimental tool. Use it only with trusted code and harnesses.
 | Native Rattle integration | Starter compiled and passed on Linux x86-64 with Rattle `3237c1496` |
 | Input types | `u8`, `u16`, `u32`, `u64`, bounded `Vec<u8>` |
 | Fuzzing strategy | Seeded generation and fixtures; no coverage-guided fuzzing |
-| Shrinking | Repeatable explicit property failures; not signal-only failures or timeouts |
+| Shrinking | Repeatable explicit failures and panics with matching signals and fingerprints. Bare signals and timeouts retain the original input. |
 | Execution | A fresh process per input, with a timeout and combined 1 MiB output limit |
 
 The harness inherits your environment and filesystem access; process isolation is not a security sandbox. Run trusted harnesses in an isolated environment, and keep private counterexamples and diagnostics under `.rf/` out of version control.

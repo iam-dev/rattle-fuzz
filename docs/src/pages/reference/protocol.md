@@ -16,7 +16,7 @@ RattleFuzz uses the plain Rattle test harness. The compiler emits a list contain
 
 After upgrading to v0.1.2, run `rf generate` and rebuild with Bazel. The runner checks `src/rf_generated.rt` against the manifest. Before running a selected property it invokes `./demo_test_harness ID rf-check`. This probe returns exit 50 and one line containing `RF1 NAME HASH`, where HASH is the lowercase SHA-256 digest of the wrapper template before fingerprint substitution. It does not execute the property. An empty replay skips the probe.
 
-Smoke values, input bounds and argument types affect generated code. Fixtures are runner inputs and do not require a rebuild. Always rebuild after editing property or application code because the probe checks only the generated wrapper.
+Smoke values, input bounds and argument types affect generated code. Fixtures are runner inputs and do not require a rebuild. The probe checks only the generated wrapper. Configure [automatic builds](/reference/configuration#automatic-builds) or rebuild manually after editing application code.
 
 ### Inputs
 

@@ -1,4 +1,5 @@
 mod capture;
+mod panic;
 mod replay;
 use crate::{
     Action, Options, cases,
@@ -15,13 +16,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, Clone)]
 enum Outcome {
     Pass,
     Reject,
     Fail,
     Timeout,
     Signal(i32),
+    Panic { signal: i32, fingerprint: String },
 }
 struct Test<'a> {
     name: String,
@@ -46,7 +48,7 @@ fn invoke(
     if opt.verbose {
         report!("{command:?}")
     }
-    let (status, data) = capture::run(
+    let (status, data, stderr) = capture::run(
         &mut command,
         Duration::from_millis(opt.timeout_ms),
         &opt.signal,
@@ -68,7 +70,13 @@ fn invoke(
         return Ok(Outcome::Timeout);
     };
     if let Some(signal) = status.signal() {
-        return Ok(Outcome::Signal(signal));
+        return Ok(match panic::fingerprint(&stderr) {
+            Some(fingerprint) => Outcome::Panic {
+                signal,
+                fingerprint,
+            },
+            None => Outcome::Signal(signal),
+        });
     }
     let code = status.code().unwrap();
     if code == 52 {
@@ -109,7 +117,7 @@ impl Test<'_> {
     fn check_binary(&self) -> Result<()> {
         let mut command = Command::new(self.bin);
         command.args([self.id, "rf-check"]).stdin(Stdio::null());
-        let (status, data) = capture::run(
+        let (status, data, _) = capture::run(
             &mut command,
             Duration::from_millis(self.opt.timeout_ms),
             &self.opt.signal,
@@ -179,6 +187,11 @@ impl Test<'_> {
     }
 }
 pub fn run(project: &Project, opt: &Options) -> Result<bool> {
+    if let Some(argv) = &project.build {
+        capture::build(argv, &opt.signal)?;
+    } else {
+        report!("warning: no build command configured; cannot confirm harness freshness");
+    }
     let list = fs::read_to_string(&project.list).context("read test list")?;
     let mut units = Vec::new();
     let mut ids = HashSet::new();

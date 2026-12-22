@@ -148,6 +148,8 @@ impl Test<'_> {
         match result {
             Outcome::Pass => Ok(true),
             Outcome::Reject => bail!("saved case now rejected"),
+            // v0.1.1 recorded only the signal, even for native panics.
+            Outcome::Panic { signal, .. } if record.outcome == Outcome::Signal(signal) => Ok(false),
             other if other == record.outcome => Ok(false),
             other => bail!(
                 "different failure: expected {:?}, got {other:?}",
@@ -165,7 +167,7 @@ impl Test<'_> {
             seed: self.opt.seed,
             original: x.clone(),
             input: x.clone(),
-            outcome,
+            outcome: outcome.clone(),
             attempts: 0,
         };
         self.save(&r)?;
@@ -181,7 +183,7 @@ impl Test<'_> {
         }
         r.state = Some(State::Confirmed);
         self.save(&r)?;
-        if outcome != Outcome::Fail {
+        if !matches!(outcome, Outcome::Fail | Outcome::Panic { .. }) {
             return Ok(false);
         }
         let reduction = cases::reduce(self.property, x, self.opt.shrink_limit, |candidate| {
