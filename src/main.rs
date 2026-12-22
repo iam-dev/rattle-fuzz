@@ -5,13 +5,24 @@ macro_rules! report {
         crate::diagnostics::forward(format!("{}\n", format_args!($($arg)*)).as_bytes())
     };
 }
+// A downstream reader such as head may finish before the campaign.
+fn output(line: std::fmt::Arguments<'_>) -> Result<()> {
+    use std::io::{self, Write};
+    match writeln!(io::stdout().lock(), "{line}") {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+macro_rules! progress {
+    ($($arg:tt)*) => { crate::output(format_args!($($arg)*))? };
+}
 mod cases;
 mod project;
 mod runner;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use signal_hook::{
-    consts::{SIGINT, SIGTERM},
+    consts::{SIGHUP, SIGINT, SIGTERM},
     flag,
 };
 use std::{
@@ -62,8 +73,9 @@ struct Options {
     /// Select property names containing this text
     #[arg(long = "match", global = true)]
     filter: Option<String>,
-    #[arg(long, global = true, default_value_t = 256)]
-    max_rejects: u32,
+    /// Discards per property (default: max of 256 and runs)
+    #[arg(long, global = true)]
+    max_rejects: Option<u32>,
     #[arg(long, global = true, default_value_t = 256)]
     shrink_limit: u32,
     #[arg(long, global = true, default_value_t = 5000)]
@@ -78,7 +90,7 @@ fn execute(opt: &Options) -> Result<bool> {
     );
     if opt.action == Some(Action::Init) {
         project::init()?;
-        println!("Created rf.json, BUILD.bazel and src/. Build the harness before running rf.");
+        progress!("Created rf.json, BUILD.bazel and src/. Build the harness before running rf.");
         return Ok(true);
     }
     let project = project::Project::load()?;
@@ -94,7 +106,7 @@ fn execute(opt: &Options) -> Result<bool> {
         runner::clean(&project, opt, all)?;
         return Ok(true);
     }
-    for signal in [SIGINT, SIGTERM] {
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
         flag::register_usize(signal, opt.signal.clone(), signal as usize)?;
     }
     runner::run(&project, opt)

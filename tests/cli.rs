@@ -65,6 +65,7 @@ const LIST: &str = "0000000000000001 demo::rf_generated::average\n00000000000000
 fn setup(mode: &str) -> tempfile::TempDir {
     let d = init();
     let p = d.path();
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
     let bin = p.join("demo_test_harness");
     fs::write(&bin, include_str!("harness.sh")).unwrap();
     fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
@@ -166,7 +167,9 @@ fn schema_drift() {
     let mut m = read(&path);
     m["properties"][0]["args"][0]["type"] = json!("u16");
     fs::write(path, m.to_string()).unwrap();
-    assert!(run(p, &["replay"], 2).contains("schema"));
+    run(p, &["generate"], 0);
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
+    assert!(run(p, &["replay"], 2).contains("incompatible property or schema"));
 }
 #[test]
 fn preserve_original() {
@@ -183,7 +186,7 @@ fn preserve_original() {
 #[test]
 fn no_fresh_replay() {
     let d = setup("ok");
-    run(d.path(), &["replay"], 0);
+    assert!(run(d.path(), &["replay"], 0).contains("no saved cases"));
     assert!(!d.path().join("calls").exists());
 }
 #[test]
@@ -210,6 +213,8 @@ fn bounded_and_wide() {
     a["fixtures"] = json!([]);
     a["smoke"] = json!([18446744073709551615u64, 4]);
     fs::write(&path, m.to_string()).unwrap();
+    run(p, &["generate"], 0);
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
     run(p, &["fuzz", "--match", "average", "-n", "20"], 0);
     for line in calls(p).lines() {
         assert!(
@@ -300,9 +305,11 @@ fn unstable_marked() {
     assert_eq!(read(&record(p, "average"))["state"], "unstable");
 }
 fn script(p: &Path, body: &str) {
+    fs::copy(p.join("src/rf_generated.rt"), p.join("built.rt")).unwrap();
+    fs::write(p.join("probe.sh"), include_str!("harness.sh")).unwrap();
     fs::write(
         p.join("demo_test_harness"),
-        format!("#!/bin/bash\n{body}\n"),
+        format!("#!/bin/bash\nif [[ $2 == rf-check ]]; then source probe.sh \"$@\"; fi\n{body}\n"),
     )
     .unwrap()
 }
@@ -386,7 +393,7 @@ fn review_replay_seed() {
 fn interrupts_stop_whole_group() {
     use rustix::process::{Pid, Signal, kill_process_group};
     use std::{os::unix::process::CommandExt, thread::sleep, time::Duration};
-    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
+    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143), (Signal::HUP, 129)] {
         let d = setup("ok");
         let p = d.path();
         script(
@@ -597,4 +604,329 @@ fn starter_excludes_records_from_git() {
         assert!(rules.starts_with(existing));
         assert_eq!(rules.lines().filter(|l| *l == "/.rf/").count(), 1);
     }
+}
+
+#[test]
+fn stale_source_then_stale_binary() {
+    let d = setup("ok");
+    let p = d.path();
+    let mut m = read(&p.join("rf.json"));
+    m["properties"][1]["smoke"] = json!([42, 0]);
+    fs::write(p.join("rf.json"), m.to_string()).unwrap();
+    assert!(run(p, &["test"], 2).contains("rf generate"));
+    run(p, &["generate"], 0);
+    assert!(run(p, &["test"], 2).contains("rebuild"));
+    assert!(!p.join("calls").exists());
+}
+
+#[test]
+fn threshold_and_interrupted_shrink() {
+    for error in [false, true] {
+        let d = setup("ok");
+        let p = d.path();
+        let mut m = read(&p.join("rf.json"));
+        m["properties"][0] = json!({"name":"average","args":[{"type":"u32"}],"smoke":[1],"fixtures":[[4294967295u64]]});
+        fs::write(p.join("rf.json"), m.to_string()).unwrap();
+        run(p, &["generate"], 0);
+        if error {
+            fs::write(p.join("interrupt"), "").unwrap();
+        }
+        script(
+            p,
+            r#"
+if [[ -f interrupt && $3 -gt 1000000 && $3 -lt 2000000000 ]]; then exit 50; fi
+if (( $3 >= 1000000 )); then echo 'RF1 average fail'; exit 51; fi
+echo 'RF1 average pass'; exit 50"#,
+        );
+        let text = run(p, &["fuzz", "-n", "1"], 1);
+        let r = read(&record(p, "average"));
+        assert_eq!(r["state"], "confirmed");
+        assert_eq!(r["original"], json!([4294967295u64]));
+        if error {
+            assert!(text.contains("reduction stopped") && text.contains("protocol"));
+            assert!(!text.contains("reduced to"));
+            assert!(p.join(".rf/diagnostics/average.json").exists());
+            assert!(r["input"][0].as_u64().unwrap() < 4294967295);
+        } else {
+            assert_eq!(r["input"], json!([1000000]));
+        }
+    }
+}
+
+#[test]
+fn campaign_stdout_verbose() {
+    let d = setup("ok");
+    script(d.path(), "echo detail; echo 'RF1 average pass'; exit 50");
+    assert!(
+        run(
+            d.path(),
+            &["fuzz", "--match", "average", "-n", "1", "-v"],
+            0
+        )
+        .contains("detail")
+    );
+}
+
+#[test]
+fn closed_stdout_is_not_a_panic() {
+    let d = setup("ok");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .current_dir(d.path())
+        .arg("test")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn explicit_zero_reject_limit_wins() {
+    let d = setup("reject");
+    run(d.path(), &["fuzz", "-n", "10000", "--max-rejects", "0"], 2);
+    assert_eq!(calls(d.path()).lines().count(), 1);
+}
+
+#[test]
+fn probe_timeout_is_distinct_from_stale_build() {
+    let d = setup("ok");
+    fs::write(
+        d.path().join("demo_test_harness"),
+        "#!/bin/bash\nexec sleep 2\n",
+    )
+    .unwrap();
+    let msg = run(d.path(), &["test", "--timeout-ms", "100"], 2);
+    assert!(msg.contains("fingerprint check timed out"), "{msg}");
+}
+
+#[test]
+fn flaky_improvement_is_skipped_and_shrinking_continues() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        r#"
+if [[ $3 == 0 && -e seen ]]; then echo 'RF1 average pass'; exit 50; fi
+if [[ $3 == 0 ]]; then touch seen; fi
+echo 'RF1 average fail'; exit 51"#,
+    );
+    let msg = run(p, &["fuzz", "--match", "average"], 1);
+    assert!(msg.contains("skipped 1 unstable"));
+    let saved = read(&record(p, "average"));
+    assert_eq!(saved["input"], json!([1, 0]));
+    assert_eq!(saved["original"], json!([255, 255]));
+    assert_eq!(saved["state"], "confirmed");
+}
+
+fn build_config(p: &Path, cmd: Value) {
+    let path = p.join("rf.json");
+    let mut m = read(&path);
+    m["build"] = cmd;
+    fs::write(path, m.to_string()).unwrap();
+}
+
+#[test]
+fn build_once_before_discovery_and_never_for_housekeeping() {
+    let d = setup("ok");
+    let p = d.path();
+    fs::remove_file(p.join("test-list")).unwrap();
+    fs::write(p.join("list.in"), LIST).unwrap();
+    fs::write(
+        p.join("compile.sh"),
+        r#"set -eu
+test "$1" = 'file with spaces; echo danger'
+echo built >>builds
+cp list.in test-list
+"#,
+    )
+    .unwrap();
+    build_config(
+        p,
+        json!(["bash", "compile.sh", "file with spaces; echo danger"]),
+    );
+    run(p, &["generate"], 0);
+    run(p, &["clean"], 0);
+    assert!(!p.join("builds").exists());
+    for args in [
+        &["-n", "1"][..],
+        &["test"],
+        &["fuzz", "-n", "1"],
+        &["invariant", "-n", "1"],
+        &["replay"],
+    ] {
+        run(p, args, 0);
+    }
+    assert_eq!(
+        fs::read_to_string(p.join("builds")).unwrap(),
+        "built\n".repeat(5)
+    );
+}
+
+#[test]
+fn build_failure_never_uses_old_harness() {
+    let d = setup("ok");
+    let p = d.path();
+    assert!(run(p, &["test"], 0).contains("freshness"));
+    fs::remove_file(p.join("calls")).unwrap();
+    for cmd in [
+        json!([]),
+        json!([""]),
+        json!("exit 0"),
+        Value::Null,
+        json!(["./missing"]),
+        json!(["bash", "-c", "exit 9"]),
+    ] {
+        build_config(p, cmd);
+        assert!(run(p, &["test"], 2).contains("build"));
+        assert!(!p.join("calls").exists());
+    }
+}
+
+#[test]
+fn panic_shrink_matches_site_and_signal_and_replay() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        r#"ulimit -c 0
+line=42
+if (( $3 < 100 )) || [[ -e changed ]]; then line=99; fi
+echo "panicked at src/lib.rt:$line:7:" >&2
+echo "bad value $3" >&2
+if (( $3 >= 100 && $3 < 120 )); then kill -ABRT $$; fi
+kill -ILL $$"#,
+    );
+    run(p, &["fuzz", "--match", "average"], 1);
+    let r = read(&record(p, "average"));
+    assert_eq!(r["input"], json!([120, 0]));
+    assert!(r["outcome"].to_string().contains("src/lib.rt:42:7"));
+    run(p, &["replay"], 1);
+    fs::write(p.join("changed"), "").unwrap();
+    let msg = run(p, &["replay"], 2);
+    assert!(
+        msg.contains("panic location changed")
+            && msg.contains("src/lib.rt:42:7")
+            && msg.contains("src/lib.rt:99:7"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn panic_without_location_needs_distinctive_message() {
+    for (message, expected) in [
+        ("panicked: count exceeded $3", json!([100, 0])),
+        ("panicked: 123", json!([255, 255])),
+        ("panicked: Box<dyn Any>", json!([255, 255])),
+        ("plain debug", json!([255, 255])),
+    ] {
+        let d = setup("ok");
+        let p = d.path();
+        script(
+            p,
+            &format!(
+                r#"ulimit -c 0
+if (( $3 < 100 )); then echo 'RF1 average pass'; exit 50; fi
+echo "{message}" >&2
+kill -ILL $$"#
+            ),
+        );
+        run(p, &["fuzz", "--match", "average"], 1);
+        assert_eq!(read(&record(p, "average"))["input"], expected, "{message}");
+    }
+}
+
+#[test]
+fn build_interrupt_stops_group_before_discovery() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::{thread::sleep, time::Duration};
+    let d = setup("ok");
+    let p = d.path();
+    build_config(
+        p,
+        json!(["bash", "-c", "(sleep .7; touch late) & touch ready; wait"]),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .current_dir(p)
+        .arg("test")
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if p.join("ready").exists() {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(p.join("ready").exists());
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    sleep(Duration::from_millis(800));
+    assert!(!p.join("late").exists() && !p.join("calls").exists());
+}
+
+#[test]
+fn old_signal_record_replays_against_fingerprinted_panic() {
+    let d = setup("ok");
+    let p = d.path();
+    script(p, "ulimit -c 0; kill -ILL $$");
+    run(p, &["fuzz", "--match", "average"], 1);
+    let r = read(&record(p, "average"));
+    assert_eq!(r["outcome"], json!({"Signal":4}));
+    assert_eq!(r["attempts"], 0);
+    script(
+        p,
+        "ulimit -c 0; echo 'panicked at src/p.rt:7:1:' >&2; kill -ILL $$",
+    );
+    run(p, &["replay"], 1);
+    assert_eq!(read(&record(p, "average")), r);
+}
+
+#[test]
+fn ambiguous_panic_headers_do_not_shrink() {
+    let d = setup("ok");
+    let p = d.path();
+    script(
+        p,
+        "ulimit -c 0; echo 'panicked at a.rt:3:4:' >&2; echo 'panicked at b.rt:2:1:' >&2; kill -ILL $$",
+    );
+    run(p, &["fuzz", "--match", "average"], 1);
+    assert_eq!(read(&record(p, "average"))["attempts"], 0);
+}
+
+#[test]
+fn build_logs_stay_off_stdout() {
+    let d = setup("ok");
+    build_config(d.path(), json!(["echo", "compiler output"]));
+    let out = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .current_dir(d.path())
+        .arg("test")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("compiler output"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("compiler output"));
+}
+
+#[test]
+fn verbose_removes_only_the_protocol_separator() {
+    let d = setup("ok");
+    script(
+        d.path(),
+        r#"printf 'first\n\nlast\n\nRF1 average pass\n'; exit 50"#,
+    );
+    let text = run(
+        d.path(),
+        &["fuzz", "--match", "average", "-n", "1", "-v"],
+        0,
+    );
+    assert!(text.ends_with("first\n\nlast\n"), "{text:?}");
+}
+
+#[test]
+fn shrink_limit_reports_retained_case() {
+    let d = setup("buggy");
+    let msg = run(d.path(), &["fuzz", "--shrink-limit", "1"], 1);
+    assert!(
+        msg.contains("shrink limit") && !msg.contains("reduced to"),
+        "{msg}"
+    );
 }

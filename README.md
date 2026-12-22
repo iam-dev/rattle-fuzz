@@ -35,13 +35,15 @@ The workflow takes inspiration from Foundry's fuzz and invariant testing. Rattle
 | **Property-based fuzz testing** | Generate unsigned integer inputs, including boundary values. |
 | **Stateful invariant testing** | Explore sequences of operations and check properties as state changes. |
 | **Deterministic generation** | Reproduce generated cases with the same seed, property configuration and compatible CLI version. |
-| **Automatic shrinking** | Reduce a repeatable, explicit property failure to a smaller input or sequence. |
+| **Automatic shrinking** | Reduce repeatable explicit failures and fingerprinted panics to smaller inputs or sequences. |
 | **Failure replay** | Save a counterexample locally, then rerun it against a rebuilt harness. |
 | **Unit and smoke tests** | Run ordinary tests alongside known inputs and generated campaigns. |
 
 Saved failures are checked before fixtures, followed by new generated cases.
 
 ## Quick start
+
+> **Only run tests in trusted checkouts.** Before testing or replaying a case, `rf` automatically executes the optional `build` command from `rf.json` with your permissions. Review the command and harness first.
 
 **Try the portable demo without building Rattle.** You need Linux, Rust 1.85+ and Bash.
 
@@ -104,6 +106,8 @@ rf generate
 bazel test //tools/my_demo:demo_test
 rf fuzz --match average -n 1000 -s 42
 ```
+
+**Upgrading to v0.1.2** — Run `rf generate` and rebuild your harness and test list once. The runner compares generated source with the manifest, then asks each selected wrapper for its fingerprint. This catches a stale smoke case even when you regenerated the file but forgot to rebuild. The fingerprint covers the wrapper only. To rebuild after source or dependency edits, add an optional top-level field to a trusted `rf.json`, for example `"build": ["bazel", "test", "//tools/my_demo:demo_test"]`. The command runs once before discovery. Without it, `rf` warns that it cannot confirm source freshness. See [build configuration](docs/src/pages/reference/configuration.md#automatic-builds).
 
 After any saved counterexample passes, RattleFuzz tries the fixtures, then generates more inputs until it has accepted 1,000 cases or encounters a failure or error.
 
@@ -214,7 +218,7 @@ rf --match division -n 333333 -s 1000000 --max-rejects 100000
 rf --match stack    -n 333334 -s 1000000 --max-rejects 100000
 ```
 
-The division property discards zero divisors. Discards, smoke tests and saved replays do not count toward the million accepted cases. Generated inputs can repeat.
+The division property discards zero divisors. Discards, smoke tests and saved replays do not count toward the million accepted cases. Generated inputs can repeat. Reconstructing the v0.1.1 average stream gave 55,253 distinct pairs out of 65,536 possible byte pairs.
 
 ### Test an upstream library
 
@@ -229,7 +233,9 @@ cargo build --locked --release
 
 The [native workflow](.github/workflows/native.yml) runs the starter and upstream example on a dedicated, isolated x86-64 Linux runner labeled `rattle`. Provide AVX2, 32 GiB of RAM, Rustup with a default Rust toolchain, GCC, GNU tools, Python 3 and Bazel 9.3.1. The first run bootstraps the compiler. Subsequent runs reuse the compiler and Bazel cache under `~/.cache/rattle-fuzz/<revision>/`. Reserve that cache for trusted builds.
 
-Run **Native Rattle** manually on `main`, or set the repository variable `RF_NATIVE_CI=true` to run it on relevant pushes to `main`. Pull requests use the portable suite and docs build.
+Run **Native Rattle** manually on `main`, or set the repository variable `RF_NATIVE_CI=true` to run it on relevant pushes to `main`. The supplied pull request workflow runs only the portable suite and docs build.
+
+**Runner isolation** — A workflow condition alone cannot prevent another workflow from targeting a self-hosted runner. Before registering one, require approval for all outside contributors and restrict runner access to this trusted workflow on `main` where supported. Use disposable isolated machines without secrets or access to private networks. Never restore a cache writable by untrusted jobs. If you cannot enforce isolation, keep the runner unregistered and run `./native.sh` locally.
 
 ## Current status and limitations
 
@@ -241,7 +247,7 @@ RattleFuzz is an experimental tool. Use it only with trusted code and harnesses.
 | Native Rattle integration | Starter compiled and passed on Linux x86-64 with Rattle `3237c1496` |
 | Input types | `u8`, `u16`, `u32`, `u64`, bounded `Vec<u8>` |
 | Fuzzing strategy | Seeded generation and fixtures; no coverage-guided fuzzing |
-| Shrinking | Repeatable explicit property failures; not signal-only failures or timeouts |
+| Shrinking | Repeatable explicit failures and panics with matching signals and fingerprints. Bare signals and timeouts retain the original input. |
 | Execution | A fresh process per input, with a timeout and combined 1 MiB output limit |
 
 The harness inherits your environment and filesystem access; process isolation is not a security sandbox. Run trusted harnesses in an isolated environment, and keep private counterexamples and diagnostics under `.rf/` out of version control.

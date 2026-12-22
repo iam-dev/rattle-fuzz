@@ -1,12 +1,23 @@
 #!/bin/bash
 set -eu
-echo "$*" >>calls
+
 case "$1" in
   0000000000000001|0000000000000004) name=average;;
   0000000000000002) name=division;;
   0000000000000003) name=stack;;
   *) exit 52;;
 esac
+if [[ ${2:-} == rf-check ]]; then
+    pattern='println!\("(RF1 [a-z]+ [a-f0-9]{64})"'
+    while read -r line; do
+        if [[ $line =~ $pattern && ${BASH_REMATCH[1]} == "RF1 $name "* ]]; then
+            echo "${BASH_REMATCH[1]}"
+            exit 50
+        fi
+    done <built.rt
+    exit 51
+fi
+echo "$*" >>calls
 if [ "$#" = 1 ]; then exit 50; fi
 [ "$2" = rf1 ] || exit 51
 shift 2

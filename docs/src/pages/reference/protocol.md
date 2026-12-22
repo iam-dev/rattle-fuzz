@@ -12,6 +12,12 @@ RattleFuzz uses the plain Rattle test harness. The compiler emits a list contain
 0000000000000003 demo::rf_generated::stack
 ```
 
+### Check the build
+
+After upgrading to v0.1.2, run `rf generate` and rebuild with Bazel. The runner checks `src/rf_generated.rt` against the manifest. Before running a selected property it invokes `./demo_test_harness ID rf-check`. This probe returns exit 50 and one line containing `RF1 NAME HASH`, where HASH is the lowercase SHA-256 digest of the wrapper template before fingerprint substitution. It does not execute the property. An empty replay skips the probe.
+
+Smoke values, input bounds and argument types affect generated code. Fixtures are runner inputs and do not require a rebuild. The probe checks only the generated wrapper. Configure [automatic builds](/reference/configuration#automatic-builds) or rebuild manually after editing application code.
+
 ### Inputs
 
 Smoke tests receive the ID alone. Campaigns add the case-sensitive marker `rf1` followed by canonical unsigned decimal values. An empty vector still needs the marker.
@@ -25,7 +31,7 @@ Smoke tests receive the ID alone. Campaigns add the case-sensitive marker `rf1` 
 
 ### Outputs
 
-Campaign stdout must contain exactly one matching line beginning with `RF1 ` and ending with a newline. Send diagnostics to stderr.
+Campaign stdout must contain exactly one matching line beginning with `RF1 ` and ending with a newline. The generated wrapper starts the reply on a fresh line even after a partial print. Use `-v` to see non-protocol stdout after the case exits. Use stderr for live diagnostics.
 
 | Line | Harness exit | Result |
 | --- | --- | --- |

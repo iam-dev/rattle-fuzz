@@ -27,11 +27,28 @@ Place `rf.json` in the directory where you run `rf`. Run `rf init` to create the
 | Field | Meaning |
 | --- | --- |
 | `crate_name` | Crate prefix used in the test list |
+| `build` | Optional nonempty array of strings naming the build program and its arguments |
 | `harness` | Path to the executable plain harness |
 | `list` | Path to the matching compiler-generated test list |
 | `properties` | Nonempty list of properties with distinct names |
 
 Relative paths resolve from your working directory. Unknown fields are rejected.
+
+### Automatic builds
+
+Add a top-level field like this one to the starter manifest, adjusting the Bazel target to your package.
+
+```json
+"build": ["bazel", "test", "//tools/my_demo:demo_test"]
+```
+
+> **Only run tests in trusted checkouts.** Testing and replay automatically execute the `build` command from `rf.json` in the package directory with your environment and filesystem permissions.
+
+The runner invokes the program directly. Each array entry is one argument. Shell expansion and quoting are unnecessary. Both build output streams go to stderr so you can pipe test results separately on stdout. The harness output limit and `--timeout-ms` apply only to harness processes.
+
+The default suite, `test`, `fuzz`, `invariant` and `replay` build once before reading the test list. A missing program or unsuccessful build stops the run with exit 2. `init`, `generate` and `clean` skip the command. Regenerate wrappers separately when changing a property's name, smoke case or arguments.
+
+Without `build`, the runner warns and uses your existing harness. The wrapper fingerprint cannot detect edits in application code. Choose a build command that updates both the harness and test list and tracks the relevant dependencies.
 
 ### Property fields
 

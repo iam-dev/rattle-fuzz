@@ -34,40 +34,79 @@ pub fn stream(p: &Property, seed: u64) -> impl Iterator<Item = Vec<u64>> + '_ {
         }))
 }
 
-// Try deleting contiguous action chunks before reducing individual values.
-// Every candidate strictly decreases length or a component and respects bounds.
-pub fn smaller<'a>(p: &'a Property, x: &'a [u64]) -> impl Iterator<Item = Vec<u64>> + 'a {
-    let chunks = std::iter::successors(Some(if p.vector() { x.len() } else { 0 }), |&n| {
-        (n > 1).then(|| n.div_ceil(2))
-    })
-    .filter(|&n| n > 0)
-    .flat_map(move |n| {
-        (0..x.len()).step_by(n).map(move |i| {
-            let mut v = x.to_vec();
-            v.drain(i..(i + n).min(x.len()));
-            v
-        })
-    });
-    let values = x.iter().enumerate().flat_map(move |(i, &v)| {
-        let min = if p.vector() { 0 } else { p.args[i].min };
-        let mut candidates = vec![
-            min,
-            min.saturating_add(1),
-            min + (v - min) / 2,
-            v.saturating_sub(1),
-        ];
-        candidates.sort_unstable();
-        candidates.dedup();
-        candidates
-            .into_iter()
-            .filter(move |&y| y >= min && y < v)
-            .map(move |y| {
-                let mut result = x.to_vec();
-                result[i] = y;
-                result
+// A successful deletion changes subsequent indices, so restart with the new length.
+fn deletions(x: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
+    std::iter::successors(Some(x.len()), |&n| (n > 1).then(|| n.div_ceil(2)))
+        .filter(|&n| n > 0)
+        .flat_map(move |n| {
+            (0..x.len()).step_by(n).map(move |i| {
+                let mut v = x.to_vec();
+                v.drain(i..(i + n).min(x.len()));
+                v
             })
-    });
-    chunks.chain(values)
+        })
+}
+
+pub enum Reduction {
+    Complete,
+    Limit,
+}
+
+// Try boundary values before bisecting. A pass only narrows this coordinate's
+// search while all other arguments stay fixed. Non-monotone failures may have
+// smaller disconnected regions, so retry after other components change.
+pub fn reduce(
+    p: &Property,
+    mut best: Vec<u64>,
+    mut budget: u32,
+    mut accept: impl FnMut(&[u64]) -> anyhow::Result<bool>,
+) -> anyhow::Result<Reduction> {
+    loop {
+        let mut changed = false;
+        if p.vector() {
+            let mut shorter = None;
+            for candidate in deletions(&best) {
+                if budget == 0 {
+                    return Ok(Reduction::Limit);
+                }
+                budget -= 1;
+                if accept(&candidate)? {
+                    shorter = Some(candidate);
+                    break;
+                }
+            }
+            if let Some(v) = shorter {
+                best = v;
+                continue;
+            }
+        }
+        for i in 0..best.len() {
+            let min = if p.vector() { 0 } else { p.args[i].min };
+            let mut lo = min;
+            while lo < best[i] {
+                let mid = if lo - min < 2 {
+                    lo
+                } else {
+                    lo + (best[i] - lo) / 2
+                };
+                let mut candidate = best.clone();
+                candidate[i] = mid;
+                if budget == 0 {
+                    return Ok(Reduction::Limit);
+                }
+                budget -= 1;
+                if accept(&candidate)? {
+                    best = candidate;
+                    changed = true;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+        }
+        if !changed || best.len() == 1 && !p.vector() {
+            return Ok(Reduction::Complete);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -92,10 +131,12 @@ mod tests {
             assert_eq!(number(&mut rng, u64::MAX, u64::MAX), u64::MAX);
             let v = number(&mut rng, 9, u64::MAX);
             assert!(v >= 9);
-            for candidate in smaller(&p, &[v]) {
-                assert!(candidate[0] < v && p.valid(&candidate))
-            }
+            reduce(&p, vec![v], 256, |candidate| {
+                assert!(candidate[0] < v && p.valid(candidate));
+                Ok(false)
+            })
+            .unwrap();
         }
-        assert!(smaller(&p, &[9]).next().is_none());
+        reduce(&p, vec![9], 256, |_| panic!("already minimal")).unwrap();
     }
 }

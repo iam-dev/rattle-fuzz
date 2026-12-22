@@ -38,7 +38,7 @@ The trial requires Python 3 for checking the reduced failure record.
 ./native.sh --runs 256 --seed 42
 ```
 
-It creates a temporary package under Rattle's `tools` directory and prints the path. It builds with proof checks, exercises malformed inputs, runs the suite and verifies that a deliberate rounding error shrinks to `[1, 1]`. It restores the source, rebuilds and replays the saved case.
+It creates a temporary package under Rattle's `tools` directory and prints the path. It builds with proof checks, exercises malformed inputs, runs the suite and verifies that a deliberate rounding error shrinks to `[1, 1]`. It restores the source and replays the saved case. A second check injects two panic locations, verifies that shrinking preserves the first location, then restores and replays again. The trial uses the manifest build command for all rebuilds.
 
 :::warning
 Rattle is an unaudited research preview. Run trusted code in isolation. Each case starts a process with access to the working directory and environment.

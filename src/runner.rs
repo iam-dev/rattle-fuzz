@@ -1,4 +1,5 @@
 mod capture;
+mod panic;
 mod replay;
 use crate::{
     Action, Options, cases,
@@ -15,13 +16,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, Clone)]
 enum Outcome {
     Pass,
     Reject,
     Fail,
     Timeout,
     Signal(i32),
+    Panic { signal: i32, fingerprint: String },
 }
 struct Test<'a> {
     name: String,
@@ -46,7 +48,7 @@ fn invoke(
     if opt.verbose {
         report!("{command:?}")
     }
-    let (status, data) = capture::run(
+    let (status, data, stderr) = capture::run(
         &mut command,
         Duration::from_millis(opt.timeout_ms),
         &opt.signal,
@@ -57,11 +59,29 @@ fn invoke(
     {
         report!("{}", String::from_utf8_lossy(&data));
     }
+    if input.is_some() && opt.verbose {
+        let mut lines = data.split_inclusive(|&b| b == b'\n').peekable();
+        while let Some(line) = lines.next() {
+            // Generated wrappers prepend one separator newline to the reply.
+            if line == b"\n" && lines.peek().is_some_and(|next| next.starts_with(b"RF1 ")) {
+                continue;
+            }
+            if !line.starts_with(b"RF1 ") {
+                crate::diagnostics::forward(line);
+            }
+        }
+    }
     let Some(status) = status else {
         return Ok(Outcome::Timeout);
     };
     if let Some(signal) = status.signal() {
-        return Ok(Outcome::Signal(signal));
+        return Ok(match panic::fingerprint(&stderr) {
+            Some(fingerprint) => Outcome::Panic {
+                signal,
+                fingerprint,
+            },
+            None => Outcome::Signal(signal),
+        });
     }
     let code = status.code().unwrap();
     if code == 52 {
@@ -99,6 +119,29 @@ fn invoke(
     )
 }
 impl Test<'_> {
+    fn check_binary(&self) -> Result<()> {
+        let mut command = Command::new(self.bin);
+        command.args([self.id, "rf-check"]).stdin(Stdio::null());
+        let (status, data, _) = capture::run(
+            &mut command,
+            Duration::from_millis(self.opt.timeout_ms),
+            &self.opt.signal,
+        )?;
+        let status = status
+            .with_context(|| format!("{}: wrapper fingerprint check timed out", self.name))?;
+        let expected = format!(
+            "RF1 {} {}\n",
+            self.property.name,
+            self.property.fingerprint()
+        );
+        ensure!(
+            status.code() == Some(50) && data == expected.as_bytes(),
+            "{}: wrapper fingerprint check failed; rebuild the harness and refresh the test list",
+            self.name
+        );
+        Ok(())
+    }
+
     fn launch(&self, input: Option<&[u64]>) -> Result<Outcome> {
         self.launch_with_seed(input, self.opt.seed)
     }
@@ -127,8 +170,9 @@ impl Test<'_> {
                 Outcome::Reject => {
                     rejected += 1;
                     ensure!(
-                        rejected <= u64::from(self.opt.max_rejects),
-                        "{}: reject budget exhausted",
+                        rejected
+                            <= u64::from(self.opt.max_rejects.unwrap_or(self.opt.runs.max(256))),
+                        "{}: reject budget exhausted after {rejected} discards; adjust --max-rejects or input bounds",
                         p.name
                     )
                 }
@@ -138,7 +182,7 @@ impl Test<'_> {
                 break;
             }
         }
-        println!(
+        progress!(
             "{}: {accepted} accepted, {rejected} rejected, {:.1} cases/s, seed {}",
             p.name,
             accepted as f64 / start.elapsed().as_secs_f64(),
@@ -148,6 +192,11 @@ impl Test<'_> {
     }
 }
 pub fn run(project: &Project, opt: &Options) -> Result<bool> {
+    if let Some(argv) = &project.build {
+        capture::build(argv, &opt.signal)?;
+    } else {
+        report!("warning: no build command configured; cannot confirm harness freshness");
+    }
     let list = fs::read_to_string(&project.list).context("read test list")?;
     let mut units = Vec::new();
     let mut ids = HashSet::new();
@@ -213,27 +262,43 @@ pub fn run(project: &Project, opt: &Options) -> Result<bool> {
         !selected.is_empty() || (smoke && !units.is_empty()),
         "no matching tests"
     );
+    if !selected.is_empty() {
+        project.check_source()?;
+        if opt.action != Some(Action::Replay) {
+            for test in &selected {
+                test.check_binary()?;
+            }
+        }
+    }
     if smoke {
         for (id, name) in units {
             let result = invoke(opt, &bin, id, name, None)?;
-            println!("{name}: {result:?}");
+            progress!("{name}: {result:?}");
             if result != Outcome::Pass {
                 return Ok(false);
             }
         }
         for test in &selected {
             let result = test.launch(None)?;
-            println!("{} smoke: {result:?}", test.property.name);
+            progress!("{} smoke: {result:?}", test.property.name);
             if result != Outcome::Pass {
                 return Ok(false);
             }
         }
     }
     if opt.action != Some(Action::Test) {
+        let mut replayed = 0;
         for test in &selected {
+            if !test.path().try_exists()? {
+                continue;
+            }
+            replayed += 1;
             if !test.replay()? {
                 return Ok(false);
             }
+        }
+        if opt.action == Some(Action::Replay) && replayed == 0 {
+            progress!("no saved cases for selected properties");
         }
         if opt.action != Some(Action::Replay) {
             for test in selected {
