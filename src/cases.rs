@@ -47,6 +47,11 @@ fn deletions(x: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
         })
 }
 
+pub enum Reduction {
+    Complete,
+    Limit,
+}
+
 // Try boundary values before bisecting. A pass only narrows this coordinate's
 // search while all other arguments stay fixed. Non-monotone failures may have
 // smaller disconnected regions, so retry after other components change.
@@ -55,14 +60,14 @@ pub fn reduce(
     mut best: Vec<u64>,
     mut budget: u32,
     mut accept: impl FnMut(&[u64]) -> anyhow::Result<bool>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Reduction> {
     loop {
         let mut changed = false;
         if p.vector() {
             let mut shorter = None;
             for candidate in deletions(&best) {
                 if budget == 0 {
-                    return Ok(());
+                    return Ok(Reduction::Limit);
                 }
                 budget -= 1;
                 if accept(&candidate)? {
@@ -87,7 +92,7 @@ pub fn reduce(
                 let mut candidate = best.clone();
                 candidate[i] = mid;
                 if budget == 0 {
-                    return Ok(());
+                    return Ok(Reduction::Limit);
                 }
                 budget -= 1;
                 if accept(&candidate)? {
@@ -99,7 +104,7 @@ pub fn reduce(
             }
         }
         if !changed || best.len() == 1 && !p.vector() {
-            return Ok(());
+            return Ok(Reduction::Complete);
         }
     }
 }

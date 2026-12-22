@@ -42,7 +42,9 @@ Add a top-level field like this one to the starter manifest, adjusting the Bazel
 "build": ["bazel", "test", "//tools/my_demo:demo_test"]
 ```
 
-Only run trusted projects. The program runs directly from the package directory with your environment and filesystem permissions. Each array entry is one argument. Shell expansion and quoting are unnecessary. Build output goes directly to your terminal. The harness output limit and `--timeout-ms` apply only to harness processes.
+> **Only run tests in trusted checkouts.** Testing and replay automatically execute the `build` command from `rf.json` in the package directory with your environment and filesystem permissions.
+
+The runner invokes the program directly. Each array entry is one argument. Shell expansion and quoting are unnecessary. Both build output streams go to stderr so you can pipe test results separately on stdout. The harness output limit and `--timeout-ms` apply only to harness processes.
 
 The default suite, `test`, `fuzz`, `invariant` and `replay` build once before reading the test list. A missing program or unsuccessful build stops the run with exit 2. `init`, `generate` and `clean` skip the command. Regenerate wrappers separately when changing a property's name, smoke case or arguments.
 

@@ -644,6 +644,7 @@ echo 'RF1 average pass'; exit 50"#,
         assert_eq!(r["original"], json!([4294967295u64]));
         if error {
             assert!(text.contains("reduction stopped") && text.contains("protocol"));
+            assert!(!text.contains("reduced to"));
             assert!(p.join(".rf/diagnostics/average.json").exists());
             assert!(r["input"][0].as_u64().unwrap() < 4294967295);
         } else {
@@ -699,7 +700,7 @@ fn probe_timeout_is_distinct_from_stale_build() {
 }
 
 #[test]
-fn flaky_improvement_preserves_confirmed_input() {
+fn flaky_improvement_is_skipped_and_shrinking_continues() {
     let d = setup("ok");
     let p = d.path();
     script(
@@ -710,9 +711,10 @@ if [[ $3 == 0 ]]; then touch seen; fi
 echo 'RF1 average fail'; exit 51"#,
     );
     let msg = run(p, &["fuzz", "--match", "average"], 1);
-    assert!(msg.contains("unstable reduction"));
+    assert!(msg.contains("skipped 1 unstable"));
     let saved = read(&record(p, "average"));
-    assert_eq!(saved["input"], saved["original"]);
+    assert_eq!(saved["input"], json!([1, 0]));
+    assert_eq!(saved["original"], json!([255, 255]));
     assert_eq!(saved["state"], "confirmed");
 }
 
@@ -800,7 +802,13 @@ kill -ILL $$"#,
     assert!(r["outcome"].to_string().contains("src/lib.rt:42:7"));
     run(p, &["replay"], 1);
     fs::write(p.join("changed"), "").unwrap();
-    assert!(run(p, &["replay"], 2).contains("different failure"));
+    let msg = run(p, &["replay"], 2);
+    assert!(
+        msg.contains("panic location changed")
+            && msg.contains("src/lib.rt:42:7")
+            && msg.contains("src/lib.rt:99:7"),
+        "{msg}"
+    );
 }
 
 #[test]
@@ -882,4 +890,43 @@ fn ambiguous_panic_headers_do_not_shrink() {
     );
     run(p, &["fuzz", "--match", "average"], 1);
     assert_eq!(read(&record(p, "average"))["attempts"], 0);
+}
+
+#[test]
+fn build_logs_stay_off_stdout() {
+    let d = setup("ok");
+    build_config(d.path(), json!(["echo", "compiler output"]));
+    let out = Command::new(env!("CARGO_BIN_EXE_rf"))
+        .current_dir(d.path())
+        .arg("test")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("compiler output"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("compiler output"));
+}
+
+#[test]
+fn verbose_removes_only_the_protocol_separator() {
+    let d = setup("ok");
+    script(
+        d.path(),
+        r#"printf 'first\n\nlast\n\nRF1 average pass\n'; exit 50"#,
+    );
+    let text = run(
+        d.path(),
+        &["fuzz", "--match", "average", "-n", "1", "-v"],
+        0,
+    );
+    assert!(text.ends_with("first\n\nlast\n"), "{text:?}");
+}
+
+#[test]
+fn shrink_limit_reports_retained_case() {
+    let d = setup("buggy");
+    let msg = run(d.path(), &["fuzz", "--shrink-limit", "1"], 1);
+    assert!(
+        msg.contains("shrink limit") && !msg.contains("reduced to"),
+        "{msg}"
+    );
 }

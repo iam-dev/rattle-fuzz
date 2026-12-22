@@ -60,8 +60,10 @@ import json
 with open(".rf/failures/average.json") as f:
     record = json.load(f)
 panic = record["outcome"]["Panic"]
+with open("src/properties.rt") as source:
+    [site] = [i for i, line in enumerate(source, 1) if 'panic!("large value")' in line]
 if (record["input"] != [100, 0] or panic["signal"] != 4 or
-        "properties.rt:2:" not in panic["fingerprint"] or record["state"] != "confirmed"):
+        f"properties.rt:{site}:" not in panic["fingerprint"] or record["state"] != "confirmed"):
     raise SystemExit("Incorrect panic reduction")
 PYTHON
 cp properties.original src/properties.rt

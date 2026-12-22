@@ -53,7 +53,7 @@ Each property has one file under `.rf/failures/`. It includes the original and r
 
 The runner saves before confirming. Repeatable explicit failures and identifiable panics can shrink. Timeouts and signals without a reliable panic fingerprint keep the original input. The reducer tries the minimum and its neighbor, then bisects the remaining range. This works best for threshold failures. It does not guarantee a global minimum.
 
-Each smaller failure must repeat before the runner saves it. If a candidate is unstable or produces a protocol error, reduction stops with exit 1 and the last confirmed input stays on disk. Check the diagnostic before resuming. The shrink limit counts candidate attempts, excluding confirmation runs.
+Each smaller failure must repeat before the runner saves it. The runner skips candidates that fail to reproduce and reports how many it skipped. A protocol error or an exhausted shrink limit stops reduction with exit 1. The summary explains why it stopped and shows the last confirmed input kept on disk. The shrink limit counts candidate attempts, excluding confirmation runs.
 
 :::tip
 Use separate properties for independent assertions. The reducer recognizes the property and its explicit failure response. It cannot identify which assertion failed.
@@ -65,7 +65,7 @@ A successful replay allows fresh cases on the next campaign. Add important regre
 
 For a process terminated by a signal, the runner looks for one native panic header on stderr. A smaller input must reproduce the same signal and `file:line:column`. When the hook prints only `panicked: message`, the runner replaces each run of ASCII digits with a single marker and hashes the result. Numeric-only, very short, generic boxed payloads and ambiguous headers do not qualify. The shared 1 MiB output limit still applies.
 
-A fingerprint is a heuristic. Different failures can share a location or normalized message. Moving a panic site may cause replay to report a different failure. Older signal-only records replay using their original signal.
+A fingerprint is a heuristic. Different failures can share a location or normalized message. When the signal matches but the panic location changes, replay prints both locations and exits 2. Check whether an edit moved the original panic or the input reached another site. Older signal-only records replay using their original signal.
 
 ### Inspect and clean records
 

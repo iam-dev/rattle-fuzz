@@ -43,6 +43,8 @@ Saved failures are checked before fixtures, followed by new generated cases.
 
 ## Quick start
 
+> **Only run tests in trusted checkouts.** Before testing or replaying a case, `rf` automatically executes the optional `build` command from `rf.json` with your permissions. Review the command and harness first.
+
 **Try the portable demo without building Rattle.** You need Linux, Rust 1.85+ and Bash.
 
 ```sh

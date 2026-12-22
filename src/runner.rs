@@ -60,7 +60,12 @@ fn invoke(
         report!("{}", String::from_utf8_lossy(&data));
     }
     if input.is_some() && opt.verbose {
-        for line in data.split_inclusive(|&b| b == b'\n') {
+        let mut lines = data.split_inclusive(|&b| b == b'\n').peekable();
+        while let Some(line) = lines.next() {
+            // Generated wrappers prepend one separator newline to the reply.
+            if line == b"\n" && lines.peek().is_some_and(|next| next.starts_with(b"RF1 ")) {
+                continue;
+            }
             if !line.starts_with(b"RF1 ") {
                 crate::diagnostics::forward(line);
             }

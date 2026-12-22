@@ -112,12 +112,13 @@ fn stop_group(pid: Pid) -> Result<()> {
     }
 }
 
-// Builds inherit the terminal streams and have no per-case deadline.
+// Builds send both output streams to stderr and have no per-case deadline.
 // Observe the group leader before reaping so cancellation cannot hit a reused PID.
 pub(super) fn build(argv: &[String], signal: &AtomicUsize) -> Result<()> {
     interrupted(signal)?;
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
+        .stdout(std::io::stderr())
         .stdin(Stdio::null())
         .process_group(0)
         .spawn()

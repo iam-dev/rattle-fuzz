@@ -151,6 +151,31 @@ impl Test<'_> {
             // v0.1.1 recorded only the signal, even for native panics.
             Outcome::Panic { signal, .. } if record.outcome == Outcome::Signal(signal) => Ok(false),
             other if other == record.outcome => Ok(false),
+            Outcome::Panic {
+                signal,
+                fingerprint,
+            } => {
+                if let Outcome::Panic {
+                    signal: old_signal,
+                    fingerprint: old,
+                } = &record.outcome
+                {
+                    if *old_signal == signal {
+                        if let (Some(previous), Some(current)) = (
+                            old.strip_prefix("location:"),
+                            fingerprint.strip_prefix("location:"),
+                        ) {
+                            bail!(
+                                "different failure: panic location changed from {previous} to {current}. Check whether the source moved or a different panic occurred"
+                            );
+                        }
+                    }
+                }
+                bail!(
+                    "different failure: expected {:?}, got panic with signal {signal} and fingerprint {fingerprint}",
+                    record.outcome
+                )
+            }
             other => bail!(
                 "different failure: expected {:?}, got {other:?}",
                 record.outcome
@@ -186,28 +211,37 @@ impl Test<'_> {
         if !matches!(outcome, Outcome::Fail | Outcome::Panic { .. }) {
             return Ok(false);
         }
+        let mut unstable = 0;
         let reduction = cases::reduce(self.property, x, self.opt.shrink_limit, |candidate| {
             r.attempts += 1;
             if self.launch(Some(candidate))? != outcome {
                 return Ok(false);
             }
-            ensure!(
-                self.launch(Some(candidate))? == outcome,
-                "unstable reduction"
-            );
+            if self.launch(Some(candidate))? != outcome {
+                unstable += 1;
+                return Ok(false);
+            }
             r.input = candidate.to_vec();
             self.save(&r)?;
             Ok(true)
         });
-        if let Err(error) = reduction {
+        self.save(&r)?;
+        if unstable > 0 {
             report!(
-                "{}: reduction stopped: {error:#}; retaining confirmed case",
+                "{} skipped {unstable} unstable shrink candidate(s)",
                 self.name
             );
         }
-        self.save(&r)?;
+        let summary = match reduction {
+            Err(error) => format!("reduction stopped: {error:#}; retained"),
+            Ok(cases::Reduction::Limit) => "shrink limit reached; retained".into(),
+            Ok(cases::Reduction::Complete) if r.original == r.input => {
+                "no smaller confirmed case; retained".into()
+            }
+            Ok(cases::Reduction::Complete) => "reduced to".into(),
+        };
         report!(
-            "{} reduced to {:?} in {} attempts",
+            "{} {summary} {:?} in {} attempts",
             self.name,
             r.input,
             r.attempts

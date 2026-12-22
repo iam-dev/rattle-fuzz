@@ -2,8 +2,9 @@
 
 ## 0.1.2 (unreleased)
 
-- An optional `build` argument array in `rf.json` runs once before discovery. Build failures stop the run. Without a command, rf warns about source freshness.
-- Shrink a repeatable panic only when its signal and fingerprint match. Retain the original for timeouts and unrecognized signals. Legacy signal records still replay.
+- An optional `build` argument array in `rf.json` runs once before discovery. Build logs go to stderr. Build failures stop the run. Without a command, rf warns about source freshness.
+- Shrink a repeatable panic only when its signal and fingerprint match. Retain the original for timeouts and unrecognized signals. Replay shows both locations when a panic moves. Legacy signal records still replay.
+- Skip unstable shrink candidates and report the last confirmed input when reduction stops early.
 
 - **Upgrade** — Run `rf generate` and rebuild the harness and test list. Old wrappers lack the new `rf-check` probe. Existing seeds and compatible saved cases still work.
 - The default discard allowance is now the larger of 256 and the requested runs per property. Explicit limits including zero still win.
